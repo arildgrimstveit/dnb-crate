@@ -106,6 +106,67 @@ function mapJob(row: JobRow): StoredRenderJob {
 export class RenderJobRepository {
   constructor(private readonly db: SqliteDatabase) {}
 
+  /** L05: persisted verification, separate from job completion. Keyed
+   * by render id with the output checksum and measurement policy it was
+   * computed under; callers invalidate on any mismatch. */
+  getVerification(renderJobId: string): {
+    renderJobId: string;
+    outputChecksum: string;
+    policy: string;
+    verdict: unknown;
+    checkedAt: string;
+  } | null {
+    const row = this.db
+      .prepare(
+        `SELECT render_job_id, output_checksum, policy, verdict_json, checked_at
+         FROM render_verification WHERE render_job_id = ?`,
+      )
+      .get(renderJobId) as
+      | {
+          render_job_id: string;
+          output_checksum: string;
+          policy: string;
+          verdict_json: string;
+          checked_at: string;
+        }
+      | undefined;
+    if (!row) {
+      return null;
+    }
+    return {
+      renderJobId: row.render_job_id,
+      outputChecksum: row.output_checksum,
+      policy: row.policy,
+      verdict: JSON.parse(row.verdict_json),
+      checkedAt: row.checked_at,
+    };
+  }
+
+  saveVerification(input: {
+    renderJobId: string;
+    outputChecksum: string;
+    policy: string;
+    verdict: unknown;
+  }): void {
+    this.db
+      .prepare(
+        `INSERT INTO render_verification (render_job_id, output_checksum, policy, verdict_json, checked_at)
+         VALUES (?, ?, ?, ?, ?)
+         ON CONFLICT(render_job_id) DO UPDATE SET
+           output_checksum = excluded.output_checksum,
+           policy = excluded.policy,
+           verdict_json = excluded.verdict_json,
+           checked_at = excluded.checked_at`,
+      )
+      .run(
+        input.renderJobId,
+        input.outputChecksum,
+        input.policy,
+        JSON.stringify(input.verdict),
+        nowIso(),
+      );
+  }
+
   insertQueued(input: {
     id: string;
     kind: RenderJobKind;

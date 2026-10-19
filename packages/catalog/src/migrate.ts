@@ -32,6 +32,7 @@ import { migration027StoredJoinContracts } from "./migrations/027_stored_join_co
 import { migration028TrackLoudness } from "./migrations/028_track_loudness.ts";
 import { migration029EntryGainProvenance } from "./migrations/029_entry_gain_provenance.ts";
 import { migration030LoudnessMeterProvenance } from "./migrations/030_loudness_meter_provenance.ts";
+import { migration031RenderVerification } from "./migrations/031_render_verification.ts";
 
 export type Migration = {
   id: number;
@@ -71,6 +72,7 @@ const MIGRATIONS: Migration[] = [
   migration028TrackLoudness,
   migration029EntryGainProvenance,
   migration030LoudnessMeterProvenance,
+  migration031RenderVerification,
 ];
 
 export function runMigrations(db: SqliteDatabase): void {

@@ -88,18 +88,22 @@ import { assertFrozenAudioIdentity, hashRubberbandCli } from "./engine-identity.
 import { runSourceDeckProbes } from "./deck-probe.ts";
 import {
   evaluateDurationError,
-  evaluateJoinLevelStepLu,
   firstDropMs,
   freezeJoinEvidence,
   fullRenderDurationFailure,
   joinCamelotDistance,
-  measureLevelStepLu,
   paramNumber,
   paramString,
   placedIncomingOverlapStartMs,
   plannedLevelStepLu,
   storedGridFromEvidence,
 } from "./check-metrics.ts";
+import {
+  evaluateJoinOutputLoudness,
+  measureOutputLoudnessCurve,
+  outputBarMs,
+  type OutputJoinLevelCheck,
+} from "./loudness-check.ts";
 import { fingerprintFile } from "../fingerprint.ts";
 import { resolveLibraryRoots } from "../scanner.ts";
 import { isPathInsideAnyRoot, isPathInsideRoot } from "../paths.ts";
@@ -195,6 +199,10 @@ export type RenderCheckJoin = {
   levelStepStatus: "pass" | "review" | "fail" | "unmeasured";
   /** Null on pass; otherwise the budget breach or process-failure reason. */
   levelStepReason: string | null;
+  /** L05: the full curve-based verdict this join's status came from —
+   * endpoint anchors, overlap trajectory and incoming body, or null
+   * when no verdict was computed. */
+  levelCheckDetail: OutputJoinLevelCheck | null;
   lowOverlapSec: number | null;
   outgoingRate: number;
   incomingRate: number;
@@ -231,6 +239,16 @@ export type RenderCheckResult = {
     verifyBudgetLu: number;
     severeLu: number;
     blockedJoinOrders: number[];
+  };
+  /** L05: provenance of this check's loudness verdict — "cache" when the
+   * persisted verdict for these exact bytes under this policy was
+   * reused, "measured" when freshly computed. Independent from the
+   * render job's completion status. */
+  verification: {
+    source: "cache" | "measured";
+    outputChecksumSha256: string | null;
+    policy: string;
+    checkedAt: string | null;
   };
   /** R6 scope statement: the deck verifier decodes the CATALOG SOURCE FILES
    * behind each deck (kick-band onsets against the stored grids). It does
@@ -893,6 +911,33 @@ export class RenderCoordinator {
         )
       : null;
     const duration = evaluateDurationError(durationMs, plannedDurationMs, manifest.kind);
+    // L05: verification is computed from ONE continuous loudness pass
+    // over the master (or reused from the persisted verdict when the
+    // bytes and the measurement policy are unchanged). The cached
+    // verdict is keyed by render id + output checksum + policy identity;
+    // a changed file or policy invalidates it — a succeeded job never
+    // implies musical verification by itself.
+    const outputBytesHash = await sha256File(outputPath).catch(() => null);
+    const manifestChecksum = manifest.outputChecksumSha256 ?? null;
+    const checksumMismatch =
+      manifestChecksum != null && outputBytesHash != null && manifestChecksum !== outputBytesHash;
+    const cachedVerification = this.jobs.getVerification(renderJobId);
+    const cachedJoins = (
+      cachedVerification != null &&
+      outputBytesHash != null &&
+      cachedVerification.outputChecksum === outputBytesHash &&
+      cachedVerification.policy === LOUDNESS_MEASUREMENT_POLICY_ID &&
+      !checksumMismatch
+        ? (cachedVerification.verdict as { joins?: Array<OutputJoinLevelCheck | null> } | null)
+        : null
+    )?.joins;
+    const verificationReusable =
+      cachedJoins != null && cachedJoins.length === Math.max(0, manifest.tracks.length - 1);
+    let outputCurve: Awaited<ReturnType<typeof measureOutputLoudnessCurve>> = null;
+    if (!verificationReusable) {
+      outputCurve = await measureOutputLoudnessCurve(runner, binaries, outputPath, abortSignal);
+    }
+    const levelChecks: Array<OutputJoinLevelCheck | null> = [];
     const joins: RenderCheckJoin[] = [];
     for (let i = 0; i < manifest.tracks.length - 1; i += 1) {
       const outgoing = manifest.tracks[i]!;
@@ -937,6 +982,45 @@ export class RenderCoordinator {
       // sequential joins (its existing consumers treat it as an overlap
       // position), so the measurement boundary is computed separately.
       const joinBoundaryMs = Math.round(outgoing.timelineStartMs + outgoingPlayable - overlap);
+      // L05: the next join's overlap start caps this join's incoming
+      // body window (never cross a neighboring join).
+      const nextOverlapMs = incoming.overlapToNextMs ?? 0;
+      const nextJoinOverlapStartMs =
+        i + 1 < manifest.tracks.length - 1
+          ? Math.round(
+              incoming.timelineStartMs +
+                playableOutputMs(
+                  {
+                    sourceStartMs: incoming.sourceStartMs,
+                    sourceEndMs: incoming.sourceEndMs,
+                    playbackRate: incoming.playbackRate,
+                    overlapToNextMs: incoming.overlapToNextMs,
+                  },
+                  overlap,
+                  manifest.rateRegionsVersion,
+                ) -
+                nextOverlapMs,
+            )
+          : null;
+      // L05 curve verdict: cached per join when the whole verdict was
+      // reusable, else evaluated from the single continuous master pass.
+      const levelCheck =
+        (verificationReusable ? (cachedJoins?.[i] ?? null) : null) ??
+        (outputCurve != null
+          ? evaluateJoinOutputLoudness(outputCurve, {
+              overlapStartMs: joinBoundaryMs,
+              overlapMs: overlap,
+              barMs: outputBarMs({
+                overlapMs: overlap,
+                barCount: outgoing.barCount ?? null,
+                bpm: null,
+                playbackRate: outgoing.playbackRate,
+              }),
+              durationMs,
+              nextJoinOverlapStartMs,
+            })
+          : null);
+      levelChecks.push(levelCheck);
       const outOverlapStart =
         outgoing.sourceEndMs - outputToSourceMs(overlap, outgoing.playbackRate);
       // Manifest coordinates are PLACED coordinates: the renderer bakes the
@@ -968,15 +1052,7 @@ export class RenderCoordinator {
           : overlap > 0
             ? 0
             : null;
-      const levelStepLu = await measureLevelStepLu(
-        runner,
-        binaries.ffmpegPath,
-        outputPath,
-        joinBoundaryMs,
-        durationMs,
-        overlap,
-      );
-      const levelVerdict = evaluateJoinLevelStepLu(levelStepLu);
+      const levelStepLu = levelCheck?.endpointStepLu ?? null;
       joins.push({
         order: i,
         outgoingTitle: outTrack?.title ?? outgoing.trackId,
@@ -1016,8 +1092,14 @@ export class RenderCoordinator {
           incoming.gainDb,
         ),
         levelStepLu,
-        levelStepStatus: levelVerdict.status,
-        levelStepReason: levelVerdict.reason,
+        levelStepStatus: levelCheck?.status ?? "unmeasured",
+        levelStepReason:
+          levelCheck == null
+            ? "level step unmeasured: no loudness verdict was computed for this join (process failure); review required, never an automatic pass"
+            : levelCheck.reasons.length > 0
+              ? levelCheck.reasons.join("; ")
+              : null,
+        levelCheckDetail: levelCheck ?? null,
         lowOverlapSec,
         outgoingRate: outgoing.playbackRate,
         incomingRate: incoming.playbackRate,
@@ -1162,6 +1244,26 @@ export class RenderCoordinator {
     const levelCheckBlockedOrders = [...levelSevereJoins, ...levelReviewJoins]
       .map((join) => join.order)
       .sort((a, b) => a - b);
+    // L05: persist the verdict separately from job completion, keyed by
+    // the measured output checksum and the policy identity. Repeated
+    // checks of unchanged bytes reuse it without re-measuring; a changed
+    // file or policy invalidates it.
+    let verificationCheckedAt: string | null = null;
+    if (!verificationReusable && outputBytesHash != null) {
+      verificationCheckedAt = new Date().toISOString();
+      this.jobs.saveVerification({
+        renderJobId,
+        outputChecksum: outputBytesHash,
+        policy: LOUDNESS_MEASUREMENT_POLICY_ID,
+        verdict: {
+          measurementPolicy: LOUDNESS_MEASUREMENT_POLICY_ID,
+          checkedAt: verificationCheckedAt,
+          joins: levelChecks,
+        },
+      });
+    } else if (verificationReusable) {
+      verificationCheckedAt = cachedVerification!.checkedAt;
+    }
     const failures = [
       ...interiorSilence.map((span) => `interior silence ${span.startMs}-${span.endMs}`),
       ...joins
@@ -1179,6 +1281,14 @@ export class RenderCoordinator {
         : []),
       ...(!silenceMeasured
         ? [`interior silence unmeasured (ffmpeg exit ${silenceRun.exitCode})`]
+        : []),
+      ...(checksumMismatch
+        ? [
+            `output file bytes differ from the render manifest checksum; the level verdict describes the CURRENT bytes, not the published render`,
+          ]
+        : []),
+      ...(!verificationReusable && outputCurve == null && joins.length > 0
+        ? [`output loudness curve unmeasured: the meter pass produced no frames`]
         : []),
       ...joins
         .filter((join) => join.evidenceSource === "missing")
@@ -1219,6 +1329,16 @@ export class RenderCoordinator {
         verifyBudgetLu: LOUDNESS_STEP_VERIFY_BUDGET_LU,
         severeLu: LOUDNESS_STEP_SEVERE_LU,
         blockedJoinOrders: levelCheckBlockedOrders,
+      },
+      /** L05: provenance of this check's loudness verdict — reused from
+       * the persisted verification when the output bytes and policy are
+       * unchanged, freshly measured otherwise. Independent from the
+       * render job's own completion status. */
+      verification: {
+        source: verificationReusable ? ("cache" as const) : ("measured" as const),
+        outputChecksumSha256: outputBytesHash,
+        policy: LOUDNESS_MEASUREMENT_POLICY_ID,
+        checkedAt: verificationCheckedAt,
       },
       ok:
         interiorSilence.length === 0 &&

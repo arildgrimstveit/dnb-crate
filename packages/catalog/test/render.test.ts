@@ -1,4 +1,4 @@
-import { createHash } from "node:crypto";
+﻿import { createHash } from "node:crypto";
 import { mkdir, readFile, readdir, rm, symlink, utimes, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
@@ -2086,28 +2086,40 @@ describe("L00 loudness-continuity delivery guard (19 October incident)", () => {
   // blend and -20.8 LUFS over the 10 s after it (-6.5 LU) while its
   // whole-track planned arithmetic read exactly -5.0 LU — inside the
   // legacy 5 LU gate. The opener rose +4.5 LU in the same set. These
-  // tests script the fake meter with the SAME two endpoint windows the
-  // production checker measures, so the guard is exercised through the
-  // real checkRender path.
+  // tests script the fake meter's per-frame CURVE (L05: one continuous
+  // pass over the master) with the same shape, so the guard runs through
+  // the real checkRender path.
 
-  function incidentRunner(measurements: () => { before: number; after: number } | null) {
+  type IncidentScript = { before: number; after: number } | "empty" | null;
+
+  function incidentRunner(state: { script: IncidentScript; curveRuns: number }) {
     return createFakeFfmpegRunner({
-      // Two 30 s tracks with a 1 s blend -> 59 s master; the endpoint
-      // windows land at -ss 19 (before) and -ss 30 (after the overlap).
+      // Two 30 s tracks with a 1 s blend -> 59 s master; the join sits
+      // at 29 000 ms (overlap [29000, 30000)).
       probeDurationSec: 59,
       eburForInput: (inputPath, seekSec) => {
         const input = inputPath.replaceAll("\\", "/");
-        if (seekSec == null || !input.includes("/renders/") || !input.endsWith(".flac")) {
+        if (seekSec != null || !input.includes("/renders/") || !input.endsWith(".flac")) {
           return undefined;
         }
-        const scripted = measurements();
-        if (scripted === null) {
-          // Meter produced no usable summary: the honest unknown.
-          return { integratedLufs: null, truePeakDb: null };
+        // During the render itself the script is null: render-time
+        // measurements use the runner defaults. checkRender turns the
+        // script on and the master is measured as one continuous curve.
+        if (state.script === null) {
+          return undefined;
         }
-        return seekSec < 25
-          ? { integratedLufs: scripted.before, truePeakDb: -1 }
-          : { integratedLufs: scripted.after, truePeakDb: -1 };
+        if (state.script === "empty") {
+          return { integratedLufs: null, truePeakDb: null, frames: [] };
+        }
+        state.curveRuns += 1;
+        const frames: Array<{ timeMs: number; shortTermLufs: number | null }> = [];
+        for (let t = 0; t < 59_000; t += 100) {
+          frames.push({
+            timeMs: t,
+            shortTermLufs: t < 29_000 ? state.script.before : state.script.after,
+          });
+        }
+        return { integratedLufs: state.script.before, truePeakDb: -1, frames };
       },
     });
   }
@@ -2175,7 +2187,8 @@ describe("L00 loudness-continuity delivery guard (19 October incident)", () => {
 
   async function renderIncident(
     gains: { outgoingGainDb: number; incomingGainDb: number },
-    measurements: { before: number; after: number } | null,
+    measurements: { before: number; after: number } | "empty",
+    state: { script: IncidentScript; curveRuns: number } = { script: null, curveRuns: 0 },
   ) {
     const root = path.join(
       os.tmpdir(),
@@ -2183,9 +2196,8 @@ describe("L00 loudness-continuity delivery guard (19 October incident)", () => {
     );
     const library = path.join(root, "library");
     await mkdir(library, { recursive: true });
-    let scripted = measurements;
     const catalog = createCatalogRuntime(testConfig(root), undefined, {
-      processRunner: incidentRunner(() => scripted),
+      processRunner: incidentRunner(state),
     });
     cleanups.push(async () => {
       await catalog.close();
@@ -2264,9 +2276,15 @@ describe("L00 loudness-continuity delivery guard (19 October incident)", () => {
     const started = await catalog.service.startSetRender({ setPlanId: plan.id });
     const done = await catalog.service.waitForRenderJob(started.job.id, 20_000);
     expect(done.status).toBe("succeeded");
-    scripted = measurements;
+    // Turn the curve script ON only for the check phase.
+    state.script = measurements;
     const checked = await catalog.service.checkRender(done.id);
-    return { checked, manifest: catalog.service.getRenderManifest(done.id) };
+    return {
+      checked,
+      manifest: catalog.service.getRenderManifest(done.id),
+      catalog,
+      masterPath: path.resolve(root, "output", done.outputRootRelativePath!),
+    };
   }
 
   it("rejects the -6.5 LU incident drop that passes the planned 5 LU gate", async () => {
@@ -2290,6 +2308,11 @@ describe("L00 loudness-continuity delivery guard (19 October incident)", () => {
     expect(checked.measurementPolicy).not.toBe(RENDERER_VERSION);
     expect(checked.levelCheck.verifyBudgetLu).toBe(2);
     expect(checked.levelCheck.severeLu).toBe(3);
+    // L05 detail: the anchors the verdict came from.
+    expect(join.levelCheckDetail?.preAnchor.medianLufs).toBeCloseTo(-14.3, 1);
+    expect(join.levelCheckDetail?.postAnchor.medianLufs).toBeCloseTo(-20.8, 1);
+    expect(checked.verification.source).toBe("measured");
+    expect(checked.verification.outputChecksumSha256).toMatch(/^[a-f0-9]{64}$/);
   });
 
   it("rejects the +4.5 LU opener rise (upward jumps fail too)", async () => {
@@ -2335,7 +2358,7 @@ describe("L00 loudness-continuity delivery guard (19 October incident)", () => {
   });
 
   it("treats a missing endpoint measurement as review, never an automatic pass", async () => {
-    const { checked } = await renderIncident({ outgoingGainDb: 0, incomingGainDb: 0 }, null);
+    const { checked } = await renderIncident({ outgoingGainDb: 0, incomingGainDb: 0 }, "empty");
     const join = checked.joins[0]!;
     expect(join.levelStepLu).toBeNull();
     expect(join.levelStepStatus).toBe("unmeasured");
@@ -2343,6 +2366,38 @@ describe("L00 loudness-continuity delivery guard (19 October incident)", () => {
     expect(checked.ok).toBe(false);
     expect(checked.levelCheck.blockedJoinOrders).toEqual([0]);
     expect(checked.failures.join("\n")).toMatch(/level step unmeasured/);
+    expect(checked.warnings.join("\n")).toMatch(/loudness curve unmeasured/);
+  });
+
+  it("reuses the persisted verdict for unchanged bytes and re-measures on mutation (L05)", async () => {
+    const state = { script: null as IncidentScript, curveRuns: 0 };
+    const {
+      checked: first,
+      catalog,
+      masterPath,
+    } = await renderIncident(
+      { outgoingGainDb: 0, incomingGainDb: 0 },
+      { before: -14.3, after: -15.0 },
+      state,
+    );
+    expect(first.verification.source).toBe("measured");
+    expect(state.curveRuns).toBe(1);
+    const jobId = first.renderJobId;
+    // Second check of the SAME bytes: the persisted verdict is reused —
+    // no new meter pass.
+    const second = await catalog.service.checkRender(jobId);
+    expect(second.verification.source).toBe("cache");
+    expect(second.verification.checkedAt).toBe(first.verification.checkedAt);
+    expect(state.curveRuns).toBe(1);
+    expect(second.joins[0]!.levelStepLu).toBe(first.joins[0]!.levelStepLu);
+    // Mutating the output invalidates the verdict: fresh measurement,
+    // honest warning that the bytes no longer match the manifest.
+    const bytes = await readFile(masterPath);
+    await writeFile(masterPath, Buffer.concat([bytes, Buffer.from([0])]));
+    const third = await catalog.service.checkRender(jobId);
+    expect(third.verification.source).toBe("measured");
+    expect(state.curveRuns).toBe(2);
+    expect(third.warnings.join("\n")).toMatch(/differ from the render manifest checksum/);
   });
 });
 

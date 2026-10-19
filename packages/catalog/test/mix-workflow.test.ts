@@ -404,6 +404,12 @@ describe("durable mix workflows", () => {
           severeLu: 3,
           blockedJoinOrders: [],
         },
+        verification: {
+          source: "measured",
+          outputChecksumSha256: `${"0".repeat(64)}`,
+          policy: LOUDNESS_MEASUREMENT_POLICY_ID,
+          checkedAt: new Date().toISOString(),
+        },
         ok: failure !== "bad-check",
         audioVerification: {
           mode: "fast",

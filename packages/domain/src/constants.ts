@@ -217,11 +217,19 @@ export const LOUDNESS_STEP_SEVERE_LU = 3;
  * Identity of the loudness measurement policy behind render-check
  * verdicts, recorded on check results independently from
  * RENDERER_VERSION: a renderer bump must not masquerade as (nor hide) a
- * measurement-policy change, and a future policy change must invalidate
- * cached verdicts without touching the renderer (L00 now, L05 later).
- * Bump this whenever the verdict logic or metric changes.
+ * measurement-policy change, and a policy change must invalidate
+ * cached verdicts without touching the renderer. Bump this whenever the
+ * verdict logic or metric changes.
+ *
+ * History: "endpoint-step-v1" (L00, 19 October) gated the measured
+ * endpoint step from two 10-second integrated windows per join.
+ * "output-curve-v1" (L05) replaces it with one continuous ebur128 pass
+ * over the master evaluated per join: endpoint anchors (8-bar aim, 4-bar
+ * minimum, 90% coverage, 3 s trailing-window skip), bar-aggregated
+ * overlap excursions beyond the 3 LU envelope, and the incoming native
+ * body check.
  */
-export const LOUDNESS_MEASUREMENT_POLICY_ID = "endpoint-step-v1";
+export const LOUDNESS_MEASUREMENT_POLICY_ID = "output-curve-v1";
 export const LEVEL_MATCH_GAIN_MIN_DB = -6;
 export const LEVEL_MATCH_GAIN_MAX_DB = 3;
 /**

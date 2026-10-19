@@ -85,12 +85,28 @@ export function createFakeFfmpegRunner(
       | {
           integratedLufs?: number | null;
           truePeakDb?: number | null;
+          /** L05: scripted per-frame short-term series for whole-file curve
+           * measurement (measureLoudnessSeries): one line per frame at its
+           * source time. When provided, the curve replaces the default
+           * constant-value text; the integrated/peak summary is appended
+           * only when those overrides are also set. */
+          frames?: Array<{
+            timeMs: number;
+            shortTermLufs: number | null;
+            momentaryLufs?: number | null;
+          }>;
         }
       | null
       | undefined;
   } = {},
 ): ProcessRunner {
   const failOn = options.failOn ?? "never";
+  // L05: render outputs this runner WROTE measure as a full-length
+  // per-frame curve (a real ffmpeg logs ~100 frames/s), so the
+  // continuous-curve level check has realistic coverage. Library
+  // sources the tests wrote keep the short 4-frame default text the
+  // analysis tests pin.
+  const writtenByRunner = new Set<string>();
   return {
     async run(request: RunRequest): Promise<RunResult> {
       if (request.abortSignal?.aborted) {
@@ -237,9 +253,50 @@ export function createFakeFfmpegRunner(
           override?.truePeakDb !== undefined
             ? override.truePeakDb
             : (options.eburTruePeakDb ?? -1.2);
+        // L05: a scripted per-frame curve replaces the default constant
+        // text; the summary is appended only when its values exist so a
+        // curve-only override models "series parsed, summary missing".
+        if (override?.frames != null) {
+          const frameLines = override.frames.map((frame) => {
+            const momentary =
+              frame.momentaryLufs != null
+                ? frame.momentaryLufs.toFixed(1)
+                : frame.shortTermLufs != null
+                  ? frame.shortTermLufs.toFixed(1)
+                  : "-inf";
+            const shortTerm = frame.shortTermLufs != null ? frame.shortTermLufs.toFixed(1) : "-inf";
+            return `[Parsed_ebur128_0 @ 0xfake] t: ${(frame.timeMs / 1000).toFixed(5)} TARGET:-23 LUFS M: ${momentary} S: ${shortTerm} I: ${integrated != null ? integrated.toFixed(1) : "-inf"} LUFS LRA: 0.0 LU peak: ${peak != null ? peak.toFixed(2) : "-inf"} dBFS`;
+          });
+          const summary =
+            integrated == null || peak == null
+              ? ""
+              : `Summary:\n  Integrated loudness:\n    I:         ${integrated.toFixed(1)} LUFS\n  True peak:\n    Peak:       ${peak.toFixed(2)} dBFS\n`;
+          const text = [...frameLines, summary].filter((part) => part.length > 0).join("\n");
+          request.onStderr?.(text);
+          return { exitCode: 0, signal: null, stdout: "", stderr: text };
+        }
         if (integrated == null || peak == null) {
           request.onStderr?.("");
           return { exitCode: 0, signal: null, stdout: "", stderr: "" };
+        }
+        // L05: outputs this runner wrote measure as a full-length curve
+        // (all-valid frames at the summary level over the probed
+        // duration) so continuous-curve checks see realistic coverage;
+        // every other input keeps the pinned 4-frame text.
+        if (input != null && writtenByRunner.has(input)) {
+          const spanMs = Math.max(1, options.probeDurationSec ?? 1) * 1000;
+          const lines: string[] = [];
+          for (let t = 100; t <= spanMs; t += 100) {
+            lines.push(
+              `[Parsed_ebur128_0 @ 0xfake] t: ${(t / 1000).toFixed(5)} TARGET:-23 LUFS M: ${integrated.toFixed(1)} S: ${integrated.toFixed(1)} I: ${integrated.toFixed(1)} LUFS LRA: 0.0 LU peak: ${peak.toFixed(2)} dBFS`,
+            );
+          }
+          lines.push(
+            `Summary:\n  Integrated loudness:\n    I:         ${integrated.toFixed(1)} LUFS\n  True peak:\n    Peak:       ${peak.toFixed(2)} dBFS\n`,
+          );
+          const curveText = lines.join("\n");
+          request.onStderr?.(curveText);
+          return { exitCode: 0, signal: null, stdout: "", stderr: curveText };
         }
         const text = [
           // Q04: a few per-frame series lines (the real filter logs these
@@ -265,6 +322,16 @@ export function createFakeFfmpegRunner(
       if (output && output !== "-") {
         await mkdir(path.dirname(output), { recursive: true });
         await writeFile(output, buildSineWav(1000));
+        writtenByRunner.add(output);
+        // renderMix/encodeListenFlac stage to `<final>.partial.wav` /
+        // `<final>.partial.flac` and rename after encoding: the renamed
+        // destination is also "written by this runner".
+        if (output.endsWith(".partial.wav")) {
+          writtenByRunner.add(output.slice(0, -".partial.wav".length));
+        }
+        if (output.endsWith(".partial.flac")) {
+          writtenByRunner.add(output.slice(0, -".partial.flac".length));
+        }
         const progress = "out_time_us=1000000\nprogress=end\n";
         request.onStdout?.(progress);
         return { exitCode: 0, signal: null, stdout: progress, stderr: "" };
