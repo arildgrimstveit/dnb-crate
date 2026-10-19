@@ -12,6 +12,7 @@ import {
   DSP_ANALYZER_NAME,
   type AppConfig,
   type CreateSetPlanInput,
+  type CreateSetPlanResult,
 } from "@dnb-crate/domain";
 import type { CatalogService } from "./service.ts";
 import type { TrackRepository } from "./repository.ts";
@@ -451,18 +452,45 @@ export class MixWorkflowCoordinator {
       }
       await this.assertSources(row);
       if (this.get(row.id).status === "cancelled" || this.stopped) return;
+      let planned: CreateSetPlanResult | null = null;
       this.repository.db.transaction(() => {
         const failedDsp = new Set(
           row.analysisJobIds.flatMap((id) => this.jobs.require(id).failedTrackIds),
         );
-        const planned = this.service.createSetPlan(
+        planned = this.service.createSetPlan(
           row.brief,
           new Set(Object.keys(row.candidates ?? {}).filter((id) => !failedDsp.has(id))),
         );
         row.planId = planned.plan.id;
+      })();
+      // L02 (19 October loudness investigation): before the plan is
+      // finalized, guarantee usable loudness evidence for the tracks it
+      // actually plays — loudness-only jobs that never touch beat grids
+      // or keys. The incident catalog was DSP-current with zero loudness
+      // rows; planning then silently used integrated fallback. Failures
+      // are honest warnings here; the L00 measured gate remains the
+      // enforcement point at verification.
+      const backfill = await this.service.backfillLoudnessEvidence({
+        trackIds: planned!.plan.entries.map((entry) => entry.trackId),
+      });
+      if (backfill.failed.length > 0) {
+        row.issues.push({
+          ...this.issue(
+            "LOUDNESS_EVIDENCE_MISSING",
+            "plan",
+            `${backfill.failed.length} planned track(s) have no usable loudness series: ${backfill.failed
+              .map((failure) => `${failure.trackId} (${failure.reason})`)
+              .join("; ")}. Gains fall back to integrated whole-track values for those tracks.`,
+            "Run analysis:loudness after fixing the reported sources, or re-render; the measured level check still gates verification.",
+          ),
+          severity: "warning",
+        });
+      }
+      if (this.get(row.id).status !== "cancelled" && !this.stopped) {
         this.advance(row, "validate");
         this.repository.save(row);
-      })();
+      }
+      return;
     } else if (row.stage === "validate") {
       const conditional = await this.preflight.checkPlan(this.service.getSetPlan(row.planId!));
       row.issues.push(...conditional);

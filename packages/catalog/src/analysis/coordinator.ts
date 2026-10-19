@@ -8,6 +8,7 @@ import {
   DEFAULT_ANALYSIS_ENGINE,
   DomainError,
   isDomainError,
+  LOUDNESS_EVIDENCE_POLICY_VERSION,
   MIN_ANALYSIS_CONFIDENCE,
   reconstructGrid,
   resolveCanonicalBpm,
@@ -28,6 +29,8 @@ import type { AnalysisJobRepository } from "../analysis-job-repository.ts";
 import type { AnalysisRepository, StoredTrackAnalysis } from "../analysis-repository.ts";
 import { dspFreshness, dspInputIdentity } from "./dsp-identity.ts";
 import { loadPcmForAnalysis } from "./load-pcm.ts";
+import { LoudnessBackfiller, summarizeLoudnessSeries } from "./loudness.ts";
+import type { LoudnessBackfillReport } from "./loudness.ts";
 import type { TrackRepository } from "../repository.ts";
 import { stat } from "node:fs/promises";
 import { statSync } from "node:fs";
@@ -77,6 +80,9 @@ export class AnalysisCoordinator {
   private activeJobId: string | null = null;
   private stopped = false;
   private binaries: FfmpegBinaries | null | undefined;
+  /** L02: shared loudness backfiller — concurrent callers dedupe to one
+   * in-flight measurement per track. */
+  private loudnessBackfiller: LoudnessBackfiller | null = null;
 
   constructor(
     private readonly config: AppConfig,
@@ -129,6 +135,37 @@ export class AnalysisCoordinator {
       return { jobs: [this.jobs.require(analysisJobId)] };
     }
     return { jobs: this.jobs.list() };
+  }
+
+  /**
+   * L02 (19 October loudness investigation): guarantee usable loudness
+   * evidence for the given tracks with LOUDNESS-ONLY FFmpeg jobs — beat
+   * grids and keys are never touched. Usable rows are reused; missing,
+   * stale (content/meter change) and invalid rows are re-measured; an
+   * empty failed measurement never becomes current evidence. Concurrent
+   * calls dedupe to one in-flight measurement per track.
+   */
+  async backfillLoudness(trackIds: string[]): Promise<LoudnessBackfillReport> {
+    if (trackIds.length === 0) {
+      return {
+        policyVersion: LOUDNESS_EVIDENCE_POLICY_VERSION,
+        outcomes: [],
+        measured: [],
+        reused: [],
+        failed: [],
+      };
+    }
+    if (!this.loudnessBackfiller) {
+      this.loudnessBackfiller = new LoudnessBackfiller({
+        runner: this.runner,
+        binaries: () => this.detect(),
+        analyses: this.analyses,
+        tracks: this.tracks,
+        logger: this.logger,
+        abortSignal: this.abort.signal,
+      });
+    }
+    return this.loudnessBackfiller.run(trackIds);
   }
 
   async waitForJob(analysisJobId: string, timeoutMs = 120_000): Promise<AnalysisJob> {
@@ -629,40 +666,19 @@ export class AnalysisCoordinator {
       // Q04: the time-indexed loudness row commits with every other
       // evidence write, stamped with the input revision's strong content
       // hash (Q02 identity: the series describes those bytes).
-      if (loudnessSeries) {
-        const validShortTerm = loudnessSeries.frames
-          .map((frame) => frame.shortTermLufs)
-          .filter((value): value is number => value != null)
-          .sort((a, b) => a - b);
-        const quantile = (q: number): number | null =>
-          validShortTerm.length === 0
-            ? null
-            : Number(
-                validShortTerm[
-                  Math.min(validShortTerm.length - 1, Math.floor(q * validShortTerm.length))
-                ]!.toFixed(1),
-              );
-        this.analyses.saveLoudness(trackId, {
-          hopMs: loudnessSeries.hopMs,
-          sourceIdentity: `ebur128/peak=true@${binaries?.ffmpegVersion ?? "unknown"}`,
-          shortTermLufs: loudnessSeries.frames.map((frame) =>
-            frame.shortTermLufs == null ? null : Number(frame.shortTermLufs.toFixed(1)),
-          ),
-          momentaryLufs: loudnessSeries.frames.map((frame) =>
-            frame.momentaryLufs == null ? null : Number(frame.momentaryLufs.toFixed(1)),
-          ),
-          coverage:
-            loudnessSeries.frames.length === 0
-              ? 0
-              : validShortTerm.length / loudnessSeries.frames.length,
-          medianShortTermLufs: quantile(0.5),
-          p10ShortTermLufs: quantile(0.1),
-          p90ShortTermLufs: quantile(0.9),
-          integratedLufs,
-          truePeakDb,
-          contentHash: inputRevision.contentHash,
-          measuredAt: new Date().toISOString(),
-        });
+      // L02: an EMPTY series (FFmpeg exit failure) is never stored — an
+      // empty failed measurement cannot become current evidence — and the
+      // summary (finite, above-floor values; meter provenance) comes from
+      // the one shared summarizer.
+      if (loudnessSeries && loudnessSeries.frames.length > 0) {
+        this.analyses.saveLoudness(
+          trackId,
+          summarizeLoudnessSeries(loudnessSeries, {
+            ffmpegVersion: binaries?.ffmpegVersion ?? null,
+            sourceDurationMs: track.durationMs > 0 ? track.durationMs : null,
+            contentHash: inputRevision.contentHash,
+          }),
+        );
       }
       const preferred =
         this.analyses.findByTrackId(trackId) ??

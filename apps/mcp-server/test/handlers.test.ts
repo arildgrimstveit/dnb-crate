@@ -72,6 +72,7 @@ describe("MCP tool handlers", () => {
       [
         "cancel_render_job",
         "cancel_mix_workflow",
+        "backfill_loudness_evidence",
         "resume_mix_workflow",
         "start_mix_workflow",
         "get_mix_workflow",

@@ -343,6 +343,37 @@ export class CatalogService {
     return this.analysis.getStatus(analysisJobId);
   }
 
+  /**
+   * L02 (19 October loudness investigation): guarantee usable loudness
+   * evidence. Loudness-ONLY FFmpeg jobs — beat grids and keys are never
+   * touched. Without trackIds, runs over the whole library as a
+   * resumable maintenance pass (re-invocation reuses usable rows and
+   * re-measures only missing/stale/invalid ones).
+   */
+  async backfillLoudnessEvidence(input: { trackIds?: string[] } = {}): Promise<{
+    policyVersion: number;
+    considered: number;
+    measured: string[];
+    reused: string[];
+    failed: Array<{ trackId: string; reason: string }>;
+  }> {
+    const trackIds =
+      input.trackIds && input.trackIds.length > 0
+        ? [...new Set(input.trackIds)]
+        : this.repository
+            .listAll()
+            .filter((track) => !track.fileMissing && track.filePath != null)
+            .map((track) => track.id);
+    const report = await this.analysis.backfillLoudness(trackIds);
+    return {
+      policyVersion: report.policyVersion,
+      considered: trackIds.length,
+      measured: report.measured,
+      reused: report.reused,
+      failed: report.failed,
+    };
+  }
+
   getTrackAnalysis(trackId: string, engine?: string): TrackAnalysisView {
     const track = this.requireTrack(trackId);
     const stored = engine

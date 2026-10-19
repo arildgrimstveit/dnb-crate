@@ -2,6 +2,7 @@ import type { CatalogService } from "@dnb-crate/catalog";
 import {
   analysisJobSchema,
   analysisReportDataSchema,
+  backfillLoudnessInputSchema,
   compareTrackAnalysesDataSchema,
   compareTrackAnalysesInputSchema,
   createCuePreviewDataSchema,
@@ -16,6 +17,7 @@ import {
   getTrackSectionsInputSchema,
   listAnalysisJobsDataSchema,
   listEnrichmentJobsDataSchema,
+  loudnessBackfillDataSchema,
   startMetadataEnrichmentInputSchema,
   startTrackAnalysisInputSchema,
   toolResultSchema,
@@ -38,6 +40,25 @@ export function registerAnalysisTools(server: McpServer, service: CatalogService
       try {
         const started = service.startTrackAnalysis(input);
         return toolSuccess(started.job);
+      } catch (error) {
+        return toolFailure(error);
+      }
+    },
+  );
+
+  server.registerTool(
+    "backfill_loudness_evidence",
+    {
+      title: "Backfill loudness evidence",
+      description:
+        "L02: guarantee usable time-indexed loudness evidence with LOUDNESS-ONLY FFmpeg jobs (beat grids and keys are never touched). Independent of DSP freshness — a DSP-current catalog can still have zero loudness rows. Usable rows are reused; missing/stale (content or meter change) rows are re-measured; failures are reported honestly. Omit trackIds for a resumable whole-library maintenance run. The first-mix workflow does this automatically for planned tracks.",
+      inputSchema: backfillLoudnessInputSchema,
+      outputSchema: toolResultSchema(loudnessBackfillDataSchema),
+      annotations: { readOnlyHint: false, idempotentHint: true },
+    },
+    async (input) => {
+      try {
+        return toolSuccess(await service.backfillLoudnessEvidence(input));
       } catch (error) {
         return toolFailure(error);
       }

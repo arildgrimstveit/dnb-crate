@@ -201,6 +201,10 @@ export class AnalysisRepository {
       integratedLufs: number | null;
       truePeakDb: number | null;
       contentHash: string | null;
+      /** L02 meter provenance (additive; older writers omit them). */
+      firstFrameMs?: number | null;
+      sourceDurationMs?: number | null;
+      meterVersion?: string | null;
       measuredAt: string;
     },
   ): void {
@@ -209,8 +213,9 @@ export class AnalysisRepository {
         `INSERT INTO track_loudness (
            track_id, hop_ms, source_identity, short_term_json, momentary_json,
            coverage, median_short_term_lufs, p10_short_term_lufs, p90_short_term_lufs,
-           integrated_lufs, true_peak_db, content_hash, measured_at
-         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+           integrated_lufs, true_peak_db, content_hash, first_frame_ms, source_duration_ms,
+           meter_version, measured_at
+         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
          ON CONFLICT(track_id) DO UPDATE SET
            hop_ms = excluded.hop_ms,
            source_identity = excluded.source_identity,
@@ -223,6 +228,9 @@ export class AnalysisRepository {
            integrated_lufs = excluded.integrated_lufs,
            true_peak_db = excluded.true_peak_db,
            content_hash = excluded.content_hash,
+           first_frame_ms = excluded.first_frame_ms,
+           source_duration_ms = excluded.source_duration_ms,
+           meter_version = excluded.meter_version,
            measured_at = excluded.measured_at`,
       )
       .run(
@@ -238,6 +246,9 @@ export class AnalysisRepository {
         row.integratedLufs,
         row.truePeakDb,
         row.contentHash,
+        row.firstFrameMs ?? null,
+        row.sourceDurationMs ?? null,
+        row.meterVersion ?? null,
         row.measuredAt,
       );
   }
@@ -249,7 +260,9 @@ export class AnalysisRepository {
                 coverage, median_short_term_lufs AS medianShortTermLufs,
                 p10_short_term_lufs AS p10ShortTermLufs, p90_short_term_lufs AS p90ShortTermLufs,
                 integrated_lufs AS integratedLufs, true_peak_db AS truePeakDb,
-                content_hash AS contentHash, measured_at AS measuredAt
+                content_hash AS contentHash, first_frame_ms AS firstFrameMs,
+                source_duration_ms AS sourceDurationMs, meter_version AS meterVersion,
+                measured_at AS measuredAt
          FROM track_loudness WHERE track_id = ?`,
       )
       .get(trackId) as
@@ -265,6 +278,9 @@ export class AnalysisRepository {
           integratedLufs: number | null;
           truePeakDb: number | null;
           contentHash: string | null;
+          firstFrameMs: number | null;
+          sourceDurationMs: number | null;
+          meterVersion: string | null;
           measuredAt: string;
         }
       | undefined;
@@ -288,6 +304,9 @@ export class AnalysisRepository {
       integratedLufs: row.integratedLufs,
       truePeakDb: row.truePeakDb,
       contentHash: row.contentHash,
+      ...(row.firstFrameMs != null ? { firstFrameMs: row.firstFrameMs } : {}),
+      ...(row.sourceDurationMs != null ? { sourceDurationMs: row.sourceDurationMs } : {}),
+      ...(row.meterVersion != null ? { meterVersion: row.meterVersion } : {}),
       measuredAt: row.measuredAt,
     };
   }

@@ -52,6 +52,27 @@ export const getAnalysisStatusInputSchema = z.object({
   analysisJobId: z.string().uuid().optional(),
 });
 
+/** L02: loudness-only evidence backfill (19 October loudness
+ * investigation). Independent of DSP freshness: the incident catalog was
+ * DSP-current with zero loudness rows. */
+export const backfillLoudnessInputSchema = z.object({
+  trackIds: z
+    .array(trackIdSchema)
+    .max(200)
+    .optional()
+    .describe(
+      "Tracks to guarantee usable loudness evidence for. Omit to run the whole library as a resumable maintenance pass (usable rows are reused).",
+    ),
+});
+
+export const loudnessBackfillDataSchema = z.object({
+  policyVersion: z.number().int(),
+  considered: z.number().int(),
+  measured: z.array(z.string()),
+  reused: z.array(z.string()),
+  failed: z.array(z.object({ trackId: z.string(), reason: z.string() })),
+});
+
 export const getTrackAnalysisInputSchema = z.object({
   trackId: trackIdSchema,
   engine: z.string().min(1).optional(),
@@ -291,6 +312,16 @@ export type TimeIndexedLoudness = {
   p90ShortTermLufs: number | null;
   integratedLufs: number | null;
   truePeakDb: number | null;
+  /** L02: meter frame cadence provenance — the first frame's source time
+   * (0 for whole-file passes) and the measured source duration, so
+   * windowed reads can distinguish "window beyond the source" from
+   * "series truncated". Optional: rows written before L02 lack them. */
+  firstFrameMs?: number | null;
+  sourceDurationMs?: number | null;
+  /** L02: the meter's own version identity (e.g. ffmpeg build), recorded
+   * separately from sourceIdentity so meter-driven invalidation does not
+   * require parsing the composite string. */
+  meterVersion?: string | null;
   measuredAt: string;
 };
 
@@ -321,6 +352,11 @@ export const timeIndexedLoudnessSchema = z.object({
   p90ShortTermLufs: z.number().nullable(),
   integratedLufs: z.number().nullable(),
   truePeakDb: z.number().nullable(),
+  /** L02: meter provenance — first frame source time, measured source
+   * duration and the meter's own version. Optional (additive). */
+  firstFrameMs: z.number().nonnegative().nullable().optional(),
+  sourceDurationMs: z.number().positive().nullable().optional(),
+  meterVersion: z.string().nullable().optional(),
   measuredAt: z.string().min(1),
 });
 

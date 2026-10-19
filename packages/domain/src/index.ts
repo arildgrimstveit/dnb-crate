@@ -198,8 +198,14 @@ export {
 export {
   solveSetGains,
   windowShortTermLoudness,
+  isValidShortTermLufs,
+  assessLoudnessEvidence,
+  LUFS_METER_FLOOR,
+  SHORT_TERM_WARMUP_MS,
+  LOUDNESS_EVIDENCE_POLICY_VERSION,
   type SetGainEntry,
   type SetGainSolution,
+  type LoudnessEvidenceAssessment,
 } from "./loudness.ts";
 export type {
   AnalysisJob,
@@ -262,6 +268,8 @@ export {
   planTransitionInputSchema,
   setBeatAnchorInputSchema,
   startTrackAnalysisInputSchema,
+  backfillLoudnessInputSchema,
+  loudnessBackfillDataSchema,
   timeIndexedLoudnessSchema,
   type TimeIndexedLoudness,
   analysisScopeSchema,

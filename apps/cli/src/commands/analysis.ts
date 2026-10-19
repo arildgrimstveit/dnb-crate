@@ -27,6 +27,16 @@ export async function run(
       }
       return true;
     }
+    case "analysis:loudness": {
+      // L02: loudness-only evidence maintenance. Resumable: usable rows
+      // are reused, so re-invoking continues where the last run stopped.
+      const trackId = option(args, "--track-id");
+      const report = await runtime.service.backfillLoudnessEvidence({
+        trackIds: trackId ? [trackId] : undefined,
+      });
+      printJson({ ok: true, data: report });
+      return true;
+    }
     case "analysis:run": {
       const scopeRaw = option(args, "--scope") ?? "stale";
       if (

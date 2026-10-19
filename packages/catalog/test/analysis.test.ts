@@ -13,6 +13,9 @@ import {
 } from "@dnb-crate/domain";
 
 import { createCatalogRuntime, writeSineWav } from "../src/index.ts";
+import { createFakeFfmpegRunner } from "@dnb-crate/audio-renderer";
+import { LoudnessBackfiller } from "../src/analysis/loudness.ts";
+import { silentLogger } from "@dnb-crate/domain";
 
 function testConfig(root: string): AppConfig {
   return {
@@ -909,5 +912,172 @@ describe("analysis freshness: inputs, force, and anchor invalidation (F9)", () =
 
     catalog.service.updateTrackMetadata(trackId, { bpm: null });
     expect(catalog.analyses.listIdsForScope("stale")).toContain(trackId);
+  });
+});
+
+describe("L02 loudness evidence backfill (19 October incident)", () => {
+  function countingRunner(countRef: { loudnessRuns: number }) {
+    // Wraps the fake runner and counts ebur128 series invocations so the
+    // tests can prove "backfills once, reuses on repeat".
+    const base = createFakeFfmpegRunner();
+    const runner: typeof base = {
+      run: (request) => {
+        if (request.executable.includes("ffprobe")) return base.run(request);
+        if (request.args.some((arg) => typeof arg === "string" && arg.includes("ebur128"))) {
+          countRef.loudnessRuns += 1;
+        }
+        return base.run(request);
+      },
+    };
+    return { runner };
+  }
+
+  async function analyzedCatalog(countRef: { loudnessRuns: number }) {
+    const root = path.join(
+      os.tmpdir(),
+      `dnb-l02-${process.pid}-${Date.now()}-${Math.random().toString(16).slice(2)}`,
+    );
+    const library = path.join(root, "library");
+    await mkdir(library, { recursive: true });
+    const { runner } = countingRunner(countRef);
+    const catalog = createCatalogRuntime(testConfig(root), undefined, { processRunner: runner });
+    cleanups.push(async () => {
+      await catalog.close();
+      await rm(root, { recursive: true, force: true });
+    });
+    await writeSineWav(path.join(library, "alpha.wav"), {
+      title: "Alpha",
+      artist: "A",
+      durationMs: 8_000,
+    });
+    await writeSineWav(path.join(library, "bravo.wav"), {
+      title: "Bravo",
+      artist: "B",
+      durationMs: 8_000,
+    });
+    await catalog.service.scanLibrary();
+    const tracks = catalog.service.searchTracks({ limit: 50 }).tracks;
+    const started = catalog.service.startTrackAnalysis({ trackIds: tracks.map((t) => t.id) });
+    await catalog.service.waitForAnalysisJob(started.job.id, 60_000);
+    return { catalog, tracks, library, root };
+  }
+
+  it("backfills a DSP-current catalog with zero curves once and reuses on repeat", async () => {
+    const count = { loudnessRuns: 0 };
+    const { catalog, tracks } = await analyzedCatalog(count);
+    // The incident shape: DSP rows current, ZERO loudness rows (the
+    // migration created storage but nothing backfilled it).
+    catalog.db.prepare("DELETE FROM track_loudness").run();
+    expect(tracks.every((track) => catalog.analyses.getLoudness(track.id) == null)).toBe(true);
+
+    const before = count.loudnessRuns;
+    const first = await catalog.service.backfillLoudnessEvidence({
+      trackIds: tracks.map((t) => t.id),
+    });
+    expect(first.measured.sort()).toEqual([...tracks.map((t) => t.id)].sort());
+    expect(first.failed).toEqual([]);
+    expect(count.loudnessRuns - before).toBe(tracks.length);
+    // Meter provenance is recorded on the new rows.
+    const row = catalog.analyses.getLoudness(tracks[0]!.id);
+    expect(row?.sourceDurationMs).toBe(tracks[0]!.durationMs);
+    expect(row?.meterVersion).toBeTruthy();
+    expect(row?.contentHash).toMatch(/^[a-f0-9]{64}$/);
+    expect(row?.firstFrameMs).toBe(100);
+
+    // Repeat: every row is usable evidence � nothing re-measures.
+    const second = await catalog.service.backfillLoudnessEvidence({
+      trackIds: tracks.map((t) => t.id),
+    });
+    expect(second.measured).toEqual([]);
+    expect(second.reused.sort()).toEqual([...tracks.map((t) => t.id)].sort());
+    expect(count.loudnessRuns - before).toBe(tracks.length);
+  });
+
+  it("re-measures when the source content changes (hash invalidation)", async () => {
+    const count = { loudnessRuns: 0 };
+    const { catalog, tracks, library } = await analyzedCatalog(count);
+    const track = tracks[0]!;
+    catalog.db.prepare("DELETE FROM track_loudness").run();
+    await catalog.service.backfillLoudnessEvidence({ trackIds: [track.id] });
+    const storedBefore = catalog.analyses.getLoudness(track.id);
+
+    // Rewrite the source bytes: the stored series describes OLD bytes.
+    await writeSineWav(path.join(library, "alpha.wav"), {
+      title: "Alpha",
+      artist: "A",
+      durationMs: 9_000,
+      frequencyHz: 220,
+    });
+    const after = await catalog.service.backfillLoudnessEvidence({ trackIds: [track.id] });
+    expect(after.measured).toEqual([track.id]);
+    const storedAfter = catalog.analyses.getLoudness(track.id);
+    expect(storedAfter?.contentHash).not.toBe(storedBefore?.contentHash);
+  });
+
+  it("re-measures when the meter identity changes", async () => {
+    const count = { loudnessRuns: 0 };
+    const { catalog, tracks } = await analyzedCatalog(count);
+    const track = tracks[0]!;
+    catalog.db.prepare("DELETE FROM track_loudness").run();
+    await catalog.service.backfillLoudnessEvidence({ trackIds: [track.id] });
+    const current = catalog.analyses.getLoudness(track.id)!;
+    // Simulate a meter change: the row was measured by an older meter.
+    catalog.analyses.saveLoudness(track.id, {
+      ...current,
+      sourceIdentity: "ebur128/peak=true@0.0.0-old",
+    });
+    const after = await catalog.service.backfillLoudnessEvidence({ trackIds: [track.id] });
+    expect(after.measured).toEqual([track.id]);
+    expect(catalog.analyses.getLoudness(track.id)?.sourceIdentity).toBe(current.sourceIdentity);
+  });
+
+  it("reports failed measurements honestly and never overwrites stored rows", async () => {
+    const count = { loudnessRuns: 0 };
+    const { catalog, tracks } = await analyzedCatalog(count);
+    const missing = tracks[0]!;
+    const stale = tracks[1]!;
+
+    // A meter that returns nothing usable (override with nulls).
+    const failing = createFakeFfmpegRunner({
+      eburForInput: () => ({ integratedLufs: null, truePeakDb: null }),
+    });
+    const backfiller = new LoudnessBackfiller({
+      runner: failing,
+      binaries: async () =>
+        (await import("@dnb-crate/audio-renderer")).detectFfmpeg(failing, {
+          ffmpegPath: "ffmpeg",
+          ffprobePath: "ffprobe",
+        }),
+      analyses: catalog.analyses,
+      tracks: catalog.repository,
+      logger: silentLogger,
+    });
+
+    // Missing row: the failed measurement is reported and NOTHING is
+    // stored — an empty failed measurement can never become evidence.
+    catalog.db.prepare("DELETE FROM track_loudness WHERE track_id = ?").run(missing.id);
+    const report = await backfiller.run([missing.id]);
+    expect(report.failed).toHaveLength(1);
+    expect(report.failed[0]!.reason).toMatch(/no frames/);
+    expect(catalog.analyses.getLoudness(missing.id)).toBeNull();
+
+    // Stale row: the failed re-measurement leaves the old row untouched.
+    await catalog.service.backfillLoudnessEvidence({ trackIds: [stale.id] });
+    const staleRow = catalog.analyses.getLoudness(stale.id)!;
+    catalog.analyses.saveLoudness(stale.id, {
+      ...staleRow,
+      sourceIdentity: "ebur128/peak=true@0.0.0-old",
+    });
+    const staleReport = await backfiller.run([stale.id]);
+    expect(staleReport.failed).toHaveLength(1);
+    expect(catalog.analyses.getLoudness(stale.id)?.sourceIdentity).toBe(
+      "ebur128/peak=true@0.0.0-old",
+    );
+
+    // The good meter recovers both on the next run.
+    const recovery = await catalog.service.backfillLoudnessEvidence({
+      trackIds: [missing.id, stale.id],
+    });
+    expect(recovery.measured.sort()).toEqual([missing.id, stale.id].sort());
   });
 });
