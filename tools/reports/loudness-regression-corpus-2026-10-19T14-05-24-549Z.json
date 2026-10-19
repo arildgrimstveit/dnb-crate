@@ -1,0 +1,181 @@
+{
+  "summary": {
+    "generatedAt": "2026-10-19T14:05:24.549Z",
+    "policy": "output-curve-v1",
+    "ffmpeg": "real",
+    "total": 10,
+    "truePositives": 9,
+    "trueNegatives": 1,
+    "escapes": 0,
+    "falseAlarms": 0,
+    "infrastructureErrors": 0,
+    "totalRuntimeMs": 99260
+  },
+  "cases": [
+    {
+      "id": "control-matched",
+      "description": "matched levels, zero gains — verifies clean",
+      "expected": "pass",
+      "observed": "pass",
+      "levelStepLu": 0,
+      "overlapExcursion": null,
+      "bodyStepLu": 0,
+      "extra": {
+        "ok": true,
+        "plannedLevelStepLu": 0,
+        "endpointStepLu": 0,
+        "reason": null
+      },
+      "classification": "TRUE-NEGATIVE",
+      "runtimeMs": 13782
+    },
+    {
+      "id": "incident-drop",
+      "description": "the reported incident: loud local outgoing tail (-3.3 LU source difference) with a -3.2 dB gain step = -6.5 LU drop",
+      "expected": "fail",
+      "observed": "fail",
+      "levelStepLu": -6.5,
+      "overlapExcursion": null,
+      "bodyStepLu": 0,
+      "extra": {
+        "ok": false,
+        "plannedLevelStepLu": -4,
+        "endpointStepLu": -6.5,
+        "reason": "measured level step -6.50 LU is a severe loudness discontinuity (above 3 LU)"
+      },
+      "classification": "TRUE-POSITIVE",
+      "runtimeMs": 13585
+    },
+    {
+      "id": "upward-jump",
+      "description": "the set's opener class: +4.5 LU rise across the handover",
+      "expected": "fail",
+      "observed": "fail",
+      "levelStepLu": 4.5,
+      "overlapExcursion": null,
+      "bodyStepLu": 0,
+      "extra": {
+        "ok": false,
+        "plannedLevelStepLu": 4.5,
+        "endpointStepLu": 4.5,
+        "reason": "measured level step +4.50 LU is a severe loudness discontinuity (above 3 LU)"
+      },
+      "classification": "TRUE-POSITIVE",
+      "runtimeMs": 13562
+    },
+    {
+      "id": "review-band",
+      "description": "the last version's residual -2.5 LU drop blocks verification as review",
+      "expected": "review",
+      "observed": "review",
+      "levelStepLu": -2.5,
+      "overlapExcursion": null,
+      "bodyStepLu": 0,
+      "extra": {
+        "ok": false,
+        "plannedLevelStepLu": -2.5,
+        "endpointStepLu": -2.5,
+        "reason": "measured level step -2.50 LU exceeds the 2 LU verification budget (repair or review required)"
+      },
+      "classification": "TRUE-POSITIVE",
+      "runtimeMs": 13703
+    },
+    {
+      "id": "blend-hole",
+      "description": "equal endpoint levels with a deep mid-overlap hole (both decks quiet under the blend)",
+      "expected": "review",
+      "observed": "review",
+      "levelStepLu": 0,
+      "overlapExcursion": {
+        "signedLu": -10,
+        "durationMs": 2759
+      },
+      "bodyStepLu": 0,
+      "extra": {
+        "ok": false,
+        "plannedLevelStepLu": 0.8,
+        "endpointStepLu": 0,
+        "reason": "overlap hole beyond 3 LU outside the endpoint envelope for 2759 ms"
+      },
+      "classification": "TRUE-POSITIVE",
+      "runtimeMs": 13646
+    },
+    {
+      "id": "compensated-intro-blast",
+      "description": "quiet intro gain-matched to the outgoing deck (+3 dB pin), later body blasts +7 LU",
+      "expected": "fail",
+      "observed": "fail",
+      "levelStepLu": 0,
+      "overlapExcursion": null,
+      "bodyStepLu": 6.9,
+      "extra": {
+        "ok": false,
+        "plannedLevelStepLu": 5.6,
+        "endpointStepLu": 0,
+        "reason": "incoming body: measured level step +6.90 LU is a severe loudness discontinuity (above 3 LU)"
+      },
+      "classification": "TRUE-POSITIVE",
+      "runtimeMs": 13577
+    },
+    {
+      "id": "replacement-inheritance",
+      "description": "replacing a track cannot inherit the replaced track's gain (L01 provenance)",
+      "expected": "rederived",
+      "observed": "rederived",
+      "extra": {
+        "gainBefore": 0,
+        "gainAfter": 3,
+        "source": "derived"
+      },
+      "classification": "TRUE-POSITIVE",
+      "runtimeMs": 6848
+    },
+    {
+      "id": "neighbor-chain-repair",
+      "description": "fixing the deep B->C step moves the whole chain; both joins stay within budget (L04)",
+      "expected": "solved-both-budget",
+      "observed": "solved-both-budget",
+      "extra": {
+        "gains": [
+          -2.05,
+          -3,
+          3
+        ],
+        "steps": [
+          -1.95,
+          -1
+        ]
+      },
+      "classification": "TRUE-POSITIVE",
+      "runtimeMs": 6710
+    },
+    {
+      "id": "evidence-staleness",
+      "description": "mutated source re-measures under the new content hash; stable source reuses (L02)",
+      "expected": "remeasure-then-reuse",
+      "observed": "remeasure-then-reuse",
+      "extra": {
+        "hashChanged": true,
+        "medianBefore": -23,
+        "medianAfter": -29
+      },
+      "classification": "TRUE-POSITIVE",
+      "runtimeMs": 3846
+    },
+    {
+      "id": "solver-boundary",
+      "description": "the -11.2 LUFS headroom-boundary counterexample closes (L04)",
+      "expected": "solved-at-cap",
+      "observed": "solved-at-cap",
+      "extra": {
+        "gains": [
+          -4.2,
+          -3.4
+        ],
+        "step": -1
+      },
+      "classification": "TRUE-POSITIVE",
+      "runtimeMs": 1
+    }
+  ]
+}
