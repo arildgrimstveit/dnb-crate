@@ -40,6 +40,9 @@ type EntryRow = {
   playback_rate: number;
   rate_source: string | null;
   gain_db: number;
+  gain_source: string | null;
+  gain_track_id: string | null;
+  gain_policy: number | null;
   transition_json: string | null;
 };
 
@@ -152,8 +155,9 @@ export class SetPlanRepository {
       const stmt = this.db.prepare(
         `INSERT INTO set_plan_entries (
           id, set_plan_id, track_id, order_index, source_start_ms, source_end_ms,
-          timeline_start_ms, playback_rate, rate_source, gain_db, transition_json
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+          timeline_start_ms, playback_rate, rate_source, gain_db, gain_source,
+          gain_track_id, gain_policy, transition_json
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       );
       for (const entry of plan.entries) {
         stmt.run(
@@ -167,6 +171,12 @@ export class SetPlanRepository {
           entry.playbackRate,
           entry.rateSource === "pinned" ? "pinned" : null,
           entry.gainDb,
+          // L01: gain provenance — "pinned" survives rebuilds verbatim,
+          // "derived" re-derives; NULL is legacy (frozen for replay,
+          // re-derived on the first edit).
+          entry.gainSource ?? null,
+          entry.gainTrackId ?? null,
+          entry.gainPolicy ?? null,
           entry.transitionToNext === null ? null : JSON.stringify(entry.transitionToNext),
         );
       }
@@ -309,6 +319,12 @@ function mapEntry(row: EntryRow): SetPlanEntry {
     // S3: "pinned" marks an intentional rate that survives rebuilds.
     ...(row.rate_source === "pinned" ? { rateSource: "pinned" as const } : {}),
     gainDb: row.gain_db,
+    // L01: gain provenance. NULL is legacy — no invented pins on read.
+    ...(row.gain_source === "pinned" || row.gain_source === "derived"
+      ? { gainSource: row.gain_source }
+      : {}),
+    ...(row.gain_track_id != null ? { gainTrackId: row.gain_track_id } : {}),
+    ...(row.gain_policy != null ? { gainPolicy: row.gain_policy } : {}),
     transitionToNext: parseStoredJson<SetPlanEntry["transitionToNext"]>(
       row.transition_json,
       "transition",

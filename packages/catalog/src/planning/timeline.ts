@@ -6,6 +6,7 @@ import {
   DEFAULT_TRANSITION_OVERLAP_MS,
   LEVEL_MATCH_GAIN_MAX_DB,
   LEVEL_MATCH_GAIN_MIN_DB,
+  LEVEL_MATCH_GAIN_POLICY_VERSION,
   MAX_TEMPO_DEVIATION,
   PLANNER_BASS_SWAP_TRIGGER_GROOVE,
   PLANNER_GROOVE_STRUCTURAL_CONFLICT_GAP,
@@ -1014,6 +1015,27 @@ export function buildEntries(
       return typeof value === "number" && Number.isFinite(value) ? value : null;
     };
     const targetBpmNum = paramNum("targetBpm");
+    // L01 (19 October loudness investigation): ONE resolved gain decision
+    // per entry, computed before the contract is stamped so the entry,
+    // the resolved-join contract, the frozen request and the manifest all
+    // carry the same number. Only a deliberate PIN (setGain, bound to this
+    // track) survives rebuilds verbatim; every derived gain — and every
+    // legacy gain with no provenance — re-derives from the current
+    // policy, so a replacement can never inherit the replaced track's
+    // gain (the incident: Feel Love Again inherited Delete's -0.1 dB).
+    const matched = levelMatchGainDb(
+      gainInputLufs(track),
+      referenceLufs,
+      track.analysis?.truePeakDb,
+    );
+    const priorGainDb = prior?.gainDb;
+    const gainPinned =
+      prior?.gainSource === "pinned" &&
+      typeof priorGainDb === "number" &&
+      // L01 binding to track identity: a pin stamped for a different
+      // track is not this entry's decision — derive instead.
+      (prior.gainTrackId == null || prior.gainTrackId === track.id);
+    const gainDb = gainPinned ? priorGainDb : matched.gainDb;
     const joinResolutionOutcome =
       baseTransition === null || priorParameters === null || !nextTrack || isLast
         ? null
@@ -1076,17 +1098,14 @@ export function buildEntries(
                 params: stripJoinResolution(priorParameters),
               },
               // The join context records the OUTGOING deck's gain decision;
-              // the joint two-deck gain policy is Q04.
+              // the joint two-deck gain policy is Q04. L01: the contract
+              // gain IS the entry's resolved gain (same number, same
+              // provenance), not a second independent computation.
               gain: {
-                gainDb:
-                  typeof prior?.gainDb === "number"
-                    ? prior.gainDb
-                    : levelMatchGainDb(
-                        track.analysis?.integratedLufs,
-                        referenceLufs,
-                        track.analysis?.truePeakDb,
-                      ).gainDb,
-                source: typeof prior?.gainDb === "number" ? "pinned" : "derived",
+                gainDb,
+                source: gainPinned ? "pinned" : "derived",
+                policyVersion: LEVEL_MATCH_GAIN_POLICY_VERSION,
+                trackId: track.id,
               },
             });
     const transitionToNext =
@@ -1124,16 +1143,11 @@ export function buildEntries(
             },
           };
     // Q04 guard input: section value whenever stored, integrated fallback.
-    const matched = levelMatchGainDb(
-      gainInputLufs(track),
-      referenceLufs,
-      track.analysis?.truePeakDb,
-    );
-    const gainDb = typeof prior?.gainDb === "number" ? prior.gainDb : matched.gainDb;
+    // The matched/warning values were computed above (L01) — one decision.
     const transitionWithGain =
       transitionToNext === null
         ? null
-        : matched.warning && typeof prior?.gainDb !== "number"
+        : matched.warning && !gainPinned
           ? {
               ...transitionToNext,
               parameters: { ...transitionToNext.parameters, levelMatchWarning: matched.warning },
@@ -1158,6 +1172,12 @@ export function buildEntries(
       // entries carry no marker (absent = derived).
       ...(prior?.rateSource === "pinned" ? { rateSource: "pinned" as const } : {}),
       gainDb,
+      // L01: gain provenance travels with the value. Pins are bound to
+      // the entry's track identity; everything else marks itself derived
+      // under the current policy version.
+      gainSource: gainPinned ? ("pinned" as const) : ("derived" as const),
+      gainTrackId: track.id,
+      gainPolicy: LEVEL_MATCH_GAIN_POLICY_VERSION,
       transitionToNext: stampedTransition,
     });
     timeline = joinAnchorMs;

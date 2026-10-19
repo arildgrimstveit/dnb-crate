@@ -1,5 +1,20 @@
-import type { CreateSetPlanResult, PlanQualityReport, SetPlanV1, Track } from "@dnb-crate/domain";
-import { DomainError, assertPlaybackRate } from "@dnb-crate/domain";
+import type {
+  CreateSetPlanResult,
+  PlanQualityReport,
+  SetPlanEntry,
+  SetPlanV1,
+  Track,
+  ValidationIssue,
+} from "@dnb-crate/domain";
+import {
+  DomainError,
+  LEVEL_MATCH_GAIN_MAX_DB,
+  LEVEL_MATCH_GAIN_MIN_DB,
+  LEVEL_MATCH_GAIN_POLICY_VERSION,
+  LOUDNESS_STEP_VERIFY_BUDGET_LU,
+  RENDER_CHECK_LEVEL_STEP_FAIL_LU,
+  assertPlaybackRate,
+} from "@dnb-crate/domain";
 import type { SetPlanRepository, StoredSetPlan } from "../set-plan-repository.ts";
 import type { TrackRepository } from "../repository.ts";
 import { buildEntries, type TimelineAnalysis } from "../planning/timeline.ts";
@@ -43,6 +58,15 @@ export type UpdateSetPlanInput = {
     parameters?: Record<string, number | string | boolean>;
   };
   setPlaybackRate?: { entryId: string; playbackRate: number };
+  /** L01: pin one entry's gain as a deliberate user decision. The pin is
+   * bound to the entry's track, survives every rebuild verbatim, and is
+   * validated for bounds; peak feasibility and neighbor level steps are
+   * reported as warnings (a pinned infeasible plan reports the actual
+   * conflict instead of silently clamping). */
+  setGain?: { entryId: string; gainDb: number };
+  /** L01: remove a deliberate gain pin; the gain re-derives from the
+   * current level-match policy on rebuild. */
+  clearGain?: { entryId: string };
   applyTransition?: {
     entryId: string;
     type: "crossfade" | "phrase_mix" | "bass_swap";
@@ -101,6 +125,107 @@ function stripAlignmentPins(transition: PlanEntryTransition, reason = "window-ed
   }
 }
 
+/** L01: the resolved-join contract records the gain decision for its
+ * outgoing deck. A gain edit (setGain/clearGain) makes that record stale —
+ * strip the contract (NOT the alignment pins, which are timing
+ * provenance and remain valid) so it cannot disagree with the entry. */
+const JOIN_CONTRACT_KEYS = ["resolvedJoin", "joinResolution"] as const;
+
+function stripJoinContract(transition: PlanEntryTransition, reason = "gain-edited"): void {
+  if (!transition) {
+    return;
+  }
+  let touched = false;
+  for (const key of JOIN_CONTRACT_KEYS) {
+    if (key in transition.parameters) {
+      const { [key]: _removed, ...rest } = transition.parameters as Record<string, unknown>;
+      transition.parameters = rest as typeof transition.parameters;
+      touched = true;
+    }
+  }
+  if (touched) {
+    transition.parameters.gainInvalidated = reason;
+  }
+}
+
+/**
+ * L01 validation warnings for gain decisions after a rebuild: a pinned
+ * gain that is infeasible against the source's true peak, and neighbor
+ * planned level steps outside the loudness-continuity budget. These
+ * REPORT the actual conflict — a pinned infeasible plan is not silently
+ * clamped (that is the whole point of a pin), but the editor must say
+ * what the pin costs.
+ */
+export function gainConflictWarnings(
+  entries: SetPlanEntry[],
+  analysisByTrackId: Map<
+    string,
+    {
+      bodyShortTermLufs?: number | null;
+      integratedLufs?: number | null;
+      truePeakDb?: number | null;
+    }
+  >,
+): ValidationIssue[] {
+  const issues: ValidationIssue[] = [];
+  for (const entry of entries) {
+    if (entry.gainSource !== "pinned") {
+      continue;
+    }
+    const analysis = analysisByTrackId.get(entry.trackId);
+    const truePeakDb = analysis?.truePeakDb;
+    if (truePeakDb != null && Number.isFinite(truePeakDb) && entry.gainDb + truePeakDb > 0) {
+      issues.push({
+        code: "PINNED_GAIN_PEAK_CONFLICT",
+        entryId: entry.id,
+        trackId: entry.trackId,
+        message:
+          `Pinned gain ${entry.gainDb} dB pushes the source true peak ${truePeakDb} dBTP to ` +
+          `${(entry.gainDb + truePeakDb).toFixed(2)} dBFS — above the boost ceiling. The master ` +
+          `limiter or a shared-gain correction must absorb this; the pin is kept, the conflict is reported.`,
+      });
+    }
+  }
+  for (let i = 0; i + 1 < entries.length; i += 1) {
+    const outgoing = entries[i]!;
+    const incoming = entries[i + 1]!;
+    const outLufs =
+      analysisByTrackId.get(outgoing.trackId)?.bodyShortTermLufs ??
+      analysisByTrackId.get(outgoing.trackId)?.integratedLufs ??
+      null;
+    const inLufs =
+      analysisByTrackId.get(incoming.trackId)?.bodyShortTermLufs ??
+      analysisByTrackId.get(incoming.trackId)?.integratedLufs ??
+      null;
+    if (outLufs == null || inLufs == null) {
+      continue;
+    }
+    const step = inLufs + incoming.gainDb - (outLufs + outgoing.gainDb);
+    const magnitude = Math.abs(step);
+    if (magnitude > RENDER_CHECK_LEVEL_STEP_FAIL_LU) {
+      issues.push({
+        code: "PINNED_GAIN_STEP_CONFLICT",
+        entryId: outgoing.id,
+        trackId: incoming.trackId,
+        message:
+          `Planned level step ${step > 0 ? "+" : ""}${step.toFixed(2)} LU at join ${i} exceeds even the ` +
+          `legacy whole-track gate (${RENDER_CHECK_LEVEL_STEP_FAIL_LU} LU) — gains or track choice must change.`,
+      });
+    } else if (magnitude > LOUDNESS_STEP_VERIFY_BUDGET_LU) {
+      issues.push({
+        code: "PINNED_GAIN_STEP_REVIEW",
+        entryId: outgoing.id,
+        trackId: incoming.trackId,
+        message:
+          `Planned level step ${step > 0 ? "+" : ""}${step.toFixed(2)} LU at join ${i} exceeds the ` +
+          `${LOUDNESS_STEP_VERIFY_BUDGET_LU} LU loudness-continuity budget — the measured check (L00) ` +
+          `will block verification unless the render measures better than this plan suggests.`,
+      });
+    }
+  }
+  return issues;
+}
+
 export function applySetPlanUpdate(
   service: PlanEditingService,
   input: UpdateSetPlanInput,
@@ -155,7 +280,12 @@ export function applySetPlanUpdate(
         // chain) because this entry carries no pin and its adjacency
         // stamps are gone.
         playbackRate: 1,
-        gainDb: entry.gainDb,
+        // L01: the gain placeholder carries NO provenance, so buildEntries
+        // derives a fresh gain for the NEW track. The replaced track's
+        // gain — derived OR pinned — never survives onto a different
+        // source (the incident: Feel Love Again inherited Delete's
+        // -0.1 dB despite a +1.9 dBTP peak wanting -1.9 dB).
+        gainDb: 0,
         transitionToNext: null,
       } as (typeof entries)[number];
     }
@@ -231,6 +361,48 @@ export function applySetPlanUpdate(
     // later rebuild verbatim, unlike derived chain rates.
     entry.playbackRate = input.setPlaybackRate.playbackRate;
     entry.rateSource = "pinned";
+  }
+  if (input.setGain) {
+    const entry = entries.find((item) => item.id === input.setGain!.entryId);
+    if (!entry) {
+      throw new DomainError("INVALID_SET_PLAN", `No entry ${input.setGain.entryId}`);
+    }
+    const gain = input.setGain.gainDb;
+    if (!Number.isFinite(gain)) {
+      throw new DomainError(
+        "INVALID_SET_PLAN",
+        `setGain requires a finite gain, received ${String(input.setGain.gainDb)}`,
+      );
+    }
+    if (gain < LEVEL_MATCH_GAIN_MIN_DB || gain > LEVEL_MATCH_GAIN_MAX_DB) {
+      throw new DomainError(
+        "INVALID_SET_PLAN",
+        `setGain ${gain} dB is outside the level-match gain bounds ` +
+          `[${LEVEL_MATCH_GAIN_MIN_DB}, +${LEVEL_MATCH_GAIN_MAX_DB}] dB`,
+      );
+    }
+    entry.gainDb = Number(gain.toFixed(2));
+    // L01: a pin is bound to this track's identity and the current policy
+    // version; it survives rebuilds verbatim from here on.
+    entry.gainSource = "pinned";
+    entry.gainTrackId = entry.trackId;
+    entry.gainPolicy = LEVEL_MATCH_GAIN_POLICY_VERSION;
+    // The stamped resolved-join contract of this entry's outgoing
+    // transition records the OLD gain — strip it so the contract cannot
+    // disagree with the entry (L01: one resolved value everywhere). The
+    // alignment pins are timing provenance and stay.
+    stripJoinContract(entry.transitionToNext, "gain-edited");
+  }
+  if (input.clearGain) {
+    const entry = entries.find((item) => item.id === input.clearGain!.entryId);
+    if (!entry) {
+      throw new DomainError("INVALID_SET_PLAN", `No entry ${input.clearGain.entryId}`);
+    }
+    delete entry.gainSource;
+    delete entry.gainTrackId;
+    delete entry.gainPolicy;
+    // buildEntries re-derives the gain (no prior pin means derived).
+    stripJoinContract(entry.transitionToNext, "gain-edited");
   }
   if (input.applyTransition) {
     const index = entries.findIndex((item) => item.id === input.applyTransition!.entryId);
@@ -366,6 +538,24 @@ export function applySetPlanUpdate(
       },
     );
   }
+  // L01: report pinned-gain conflicts (peak feasibility, neighbor level
+  // steps) as warnings — a pinned infeasible plan reports the actual
+  // conflict instead of silently clamping the pin.
+  validation.warnings.push(
+    ...gainConflictWarnings(
+      rebuilt,
+      new Map(
+        orderedTracks.map((track) => [
+          track.id,
+          (service.toTimeline(track) ?? {}) as {
+            bodyShortTermLufs?: number | null;
+            integratedLufs?: number | null;
+            truePeakDb?: number | null;
+          },
+        ]),
+      ),
+    ),
+  );
   const saved = service.setPlans.save(
     plan,
     stored.seed,
@@ -408,10 +598,23 @@ export function cloneSetPlanInto(
     ? buildEntries(
         orderedTracks.map((track) => ({ ...track, analysis: service.toTimeline(track) })),
         undefined,
+        // L01: only deliberate PINS survive a replan, with their
+        // provenance; every derived (and every legacy unmarked) gain
+        // re-derives under the current policy. The old rule forwarded any
+        // nonzero stored gain — raw manual edits became indistinguishable
+        // from planner decisions.
         new Map(
           ordered
-            .filter((entry) => entry.gainDb !== 0)
-            .map((entry) => [entry.trackId, { gainDb: entry.gainDb }]),
+            .filter((entry) => entry.gainSource === "pinned")
+            .map((entry) => [
+              entry.trackId,
+              {
+                gainDb: entry.gainDb,
+                gainSource: "pinned" as const,
+                gainTrackId: entry.gainTrackId ?? entry.trackId,
+                gainPolicy: entry.gainPolicy ?? LEVEL_MATCH_GAIN_POLICY_VERSION,
+              },
+            ]),
         ),
         {
           dropAnchored: true,

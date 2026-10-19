@@ -541,7 +541,7 @@ describe("set planning", () => {
     );
   });
 
-  it("keeps a non-zero manual gain across clone --replan", () => {
+  it("keeps a pinned gain across edits and re-derives unpinned manual edits (L01)", () => {
     const catalog = runtime();
     const a = seedTrack(catalog, {
       title: "Loud",
@@ -576,6 +576,10 @@ describe("set planning", () => {
     });
     expect(created.plan.entries[0]?.gainDb).toBe(-4);
     expect(created.plan.entries[1]?.gainDb).toBe(3);
+    expect(created.plan.entries[0]?.gainSource).toBe("derived");
+    // A raw stored edit (the shape of the 19 October manual SQL fix)
+    // carries NO provenance: it is not an invented pin, so a replan
+    // clone re-derives it under the current policy.
     const edited = {
       ...created.plan,
       entries: created.plan.entries.map((entry, index) =>
@@ -588,8 +592,30 @@ describe("set planning", () => {
       name: "Levels replan",
       replan: true,
     });
-    expect(replanned.plan.entries[0]?.gainDb).toBe(-1.25);
+    expect(replanned.plan.entries[0]?.gainDb).toBe(-4);
     expect(replanned.plan.entries[1]?.gainDb).toBe(3);
+    // The deliberate pin (setGain) survives every rebuild verbatim.
+    const pinned = catalog.service.updateSetPlan({
+      setPlanId: created.plan.id,
+      setGain: { entryId: created.plan.entries[0]!.id, gainDb: -1.25 },
+    });
+    expect(pinned.plan.entries[0]?.gainDb).toBe(-1.25);
+    expect(pinned.plan.entries[0]?.gainSource).toBe("pinned");
+    expect(pinned.plan.entries[0]?.gainTrackId).toBe(a);
+    const replannedPinned = catalog.service.cloneSetPlan({
+      setPlanId: created.plan.id,
+      name: "Levels pinned replan",
+      replan: true,
+    });
+    expect(replannedPinned.plan.entries[0]?.gainDb).toBe(-1.25);
+    expect(replannedPinned.plan.entries[1]?.gainDb).toBe(3);
+    // clearGain removes the pin; the gain re-derives.
+    const cleared = catalog.service.updateSetPlan({
+      setPlanId: created.plan.id,
+      clearGain: { entryId: created.plan.entries[0]!.id },
+    });
+    expect(cleared.plan.entries[0]?.gainDb).toBe(-4);
+    expect(cleared.plan.entries[0]?.gainSource).toBe("derived");
   });
 
   it("ranks compatible neighbours above distant keys", () => {
@@ -1064,18 +1090,52 @@ describe("planner tempo matching", () => {
     expect(onlyUnknown[0]?.transitionToNext?.parameters.levelMatchWarning).toBe("missing-lufs");
   });
 
-  it("preserves a manual gainDb on re-plan", () => {
+  it("preserves a pinned gainDb on re-plan and re-derives unpinned edits (L01)", () => {
     const a = gridTrack(174, 5, { integratedLufs: -8 });
     const b = gridTrack(174, 5, { integratedLufs: -16 });
     const first = buildEntries([a, b]);
     expect(first[0]?.gainDb).toBe(-4);
-    const prior = new Map([
+    // A deliberate pin (what setGain stamps) survives verbatim.
+    const pinned = new Map([
+      [
+        a.id,
+        {
+          ...first[0]!,
+          gainDb: -1.5,
+          gainSource: "pinned" as const,
+          gainTrackId: a.id,
+          gainPolicy: 1,
+        },
+      ],
+      [b.id, first[1]!],
+    ]);
+    const again = buildEntries([a, b], undefined, pinned);
+    expect(again[0]?.gainDb).toBe(-1.5);
+    expect(again[1]?.gainDb).toBe(first[1]?.gainDb);
+    // A pin stamped for a DIFFERENT track never applies here (binding).
+    const misbound = new Map([
+      [
+        a.id,
+        {
+          ...first[0]!,
+          gainDb: -1.5,
+          gainSource: "pinned" as const,
+          gainTrackId: crypto.randomUUID(),
+          gainPolicy: 1,
+        },
+      ],
+      [b.id, first[1]!],
+    ]);
+    const rebound = buildEntries([a, b], undefined, misbound);
+    expect(rebound[0]?.gainDb).toBe(-4);
+    // An unmarked stored edit (the manual-SQL shape) is not a pin: it
+    // re-derives under the current policy.
+    const unmarked = new Map([
       [a.id, { ...first[0]!, gainDb: -1.5 }],
       [b.id, first[1]!],
     ]);
-    const again = buildEntries([a, b], undefined, prior);
-    expect(again[0]?.gainDb).toBe(-1.5);
-    expect(again[1]?.gainDb).toBe(first[1]?.gainDb);
+    const derived = buildEntries([a, b], undefined, unmarked);
+    expect(derived[0]?.gainDb).toBe(-4);
   });
 
   it("preserves a manual playbackRate on re-plan", () => {
@@ -4369,5 +4429,215 @@ describe("join inspector (batch 9)", () => {
     // Crossfade has no groove gate and stays feasible on the same join.
     const afterFade = after.variants.find((v) => v.template === "crossfade")!;
     expect(afterFade.feasible).toBe(true);
+  });
+});
+
+describe("L01 gain provenance (19 October incident)", () => {
+  it("a replacement cannot inherit the replaced track's derived gain", () => {
+    // Incident reproduction: Delete carried a derived -0.1 dB against the
+    // set median. Replacing Delete with Feel Love Again (-6.0 LUFS,
+    // +1.9 dBTP) must NOT carry that gain over � the fresh policy call
+    // returns -1.9 dB (true-peak headroom), exactly the correction the
+    // investigation computed.
+    const catalog = runtime();
+    const deleteId = seedTrack(catalog, {
+      title: "Delete",
+      artist: "A",
+      bpm: 174,
+      camelot: "11A",
+      energy: 6,
+    });
+    const bravoId = seedTrack(catalog, {
+      title: "Love You So",
+      artist: "B",
+      bpm: 174,
+      camelot: "12A",
+      energy: 6,
+    });
+    stubDescriptors(catalog, deleteId, { energy: 0.7 }, { bpm: 174, integratedLufs: -4.0 });
+    stubDescriptors(catalog, bravoId, { energy: 0.7 }, { bpm: 174, integratedLufs: -4.2 });
+    const created = createPlan(catalog, {
+      name: "Incident set",
+      targetDurationMs: 300_000,
+      startTrackId: deleteId,
+      endTrackId: bravoId,
+      seed: 1,
+    });
+    // Median(-4.0, -4.2) = -4.1: Delete's derived gain is the incident's
+    // infamous -0.1 dB, and it is marked derived (never a pin).
+    expect(created.plan.entries[0]!.gainDb).toBe(-0.1);
+    expect(created.plan.entries[0]!.gainSource).toBe("derived");
+    expect(created.plan.entries[0]!.gainTrackId).toBe(deleteId);
+    // The replacement track joins the catalog AFTER planning.
+    const feelId = seedTrack(catalog, {
+      title: "Feel Love Again",
+      artist: "C",
+      bpm: 174,
+      camelot: "11A",
+      energy: 6,
+    });
+    stubDescriptors(catalog, feelId, { energy: 0.7 }, { bpm: 174, integratedLufs: -6.0 });
+    catalog.analyses.upsert({
+      ...catalog.analyses.findByTrackId(feelId)!,
+      truePeakDb: 1.9,
+    });
+    const replaced = catalog.service.updateSetPlan({
+      setPlanId: created.plan.id,
+      replaceTrack: { entryId: created.plan.entries[0]!.id, trackId: feelId },
+    });
+    const entry = replaced.plan.entries[0]!;
+    expect(entry.trackId).toBe(feelId);
+    // New median(-6.0, -4.2) = -5.1: desired +0.9 dB, capped by the
+    // +1.9 dBTP source peak to -1.9 dB. The inherited -0.1 dB is gone.
+    expect(entry.gainDb).toBe(-1.9);
+    expect(entry.gainSource).toBe("derived");
+    expect(entry.gainTrackId).toBe(feelId);
+    expect(entry.gainPolicy).toBe(1);
+    expect(entry.transitionToNext?.parameters.levelMatchWarning).toBe("true-peak-headroom");
+    // The untouched neighbor re-derived against the new median.
+    expect(replaced.plan.entries[1]!.gainDb).toBe(-0.9);
+    expect(replaced.plan.entries[1]!.gainTrackId).toBe(bravoId);
+  });
+
+  it("entry, contract and manifest read one resolved gain value", () => {
+    const catalog = runtime();
+    const a = seedTrack(catalog, {
+      title: "One",
+      artist: "A",
+      bpm: 174,
+      camelot: "11A",
+      energy: 6,
+    });
+    const b = seedTrack(catalog, {
+      title: "Two",
+      artist: "B",
+      bpm: 174,
+      camelot: "12A",
+      energy: 6,
+    });
+    stubDescriptors(catalog, a, { energy: 0.7 }, { bpm: 174, integratedLufs: -9 });
+    stubDescriptors(catalog, b, { energy: 0.7 }, { bpm: 174, integratedLufs: -11 });
+    const created = createPlan(catalog, {
+      name: "Contract gains",
+      targetDurationMs: 300_000,
+      startTrackId: a,
+      endTrackId: b,
+      seed: 1,
+    });
+    const entry = created.plan.entries[0]!;
+    const contract = entry.transitionToNext?.parameters.resolvedJoin as
+      | { gain: { gainDb: number; source: string; policyVersion?: number; trackId?: string } }
+      | undefined;
+    expect(contract).toBeDefined();
+    // One decision, four representations: the entry, the stamped contract,
+    // the frozen request (a clone of these entries) and the manifest
+    // (segments read entry.gainDb) all carry the same number.
+    expect(contract!.gain.gainDb).toBe(entry.gainDb);
+    expect(contract!.gain.source).toBe("derived");
+    expect(contract!.gain.policyVersion).toBe(1);
+    expect(contract!.gain.trackId).toBe(entry.trackId);
+    // A pin updates the entry AND invalidates the stale contract in the
+    // same transaction � the contract cannot disagree with the entry.
+    const pinned = catalog.service.updateSetPlan({
+      setPlanId: created.plan.id,
+      setGain: { entryId: entry.id, gainDb: -1.5 },
+    });
+    const pinnedEntry = pinned.plan.entries[0]!;
+    expect(pinnedEntry.gainDb).toBe(-1.5);
+    expect(pinnedEntry.gainSource).toBe("pinned");
+    const restamped = pinnedEntry.transitionToNext?.parameters.resolvedJoin as
+      { gain: { gainDb: number; source: string } } | undefined;
+    if (restamped) {
+      expect(restamped.gain.gainDb).toBe(-1.5);
+      expect(restamped.gain.source).toBe("pinned");
+    }
+  });
+
+  it("reports the actual conflict for infeasible pins instead of clamping", () => {
+    const catalog = runtime();
+    const a = seedTrack(catalog, {
+      title: "Hot",
+      artist: "A",
+      bpm: 174,
+      camelot: "11A",
+      energy: 6,
+    });
+    const b = seedTrack(catalog, {
+      title: "Cold",
+      artist: "B",
+      bpm: 174,
+      camelot: "12A",
+      energy: 6,
+    });
+    stubDescriptors(catalog, a, { energy: 0.7 }, { bpm: 174, integratedLufs: -8 });
+    stubDescriptors(catalog, b, { energy: 0.7 }, { bpm: 174, integratedLufs: -16 });
+    catalog.analyses.upsert({ ...catalog.analyses.findByTrackId(a)!, truePeakDb: -1.5 });
+    const created = createPlan(catalog, {
+      name: "Conflicts",
+      targetDurationMs: 300_000,
+      startTrackId: a,
+      endTrackId: b,
+      seed: 1,
+    });
+    // A boost pin that pushes the source peak over the ceiling.
+    const pinned = catalog.service.updateSetPlan({
+      setPlanId: created.plan.id,
+      setGain: { entryId: created.plan.entries[0]!.id, gainDb: 3 },
+    });
+    expect(pinned.plan.entries[0]!.gainDb).toBe(3);
+    const warnings = pinned.validation.warnings.map((issue) => `${issue.code}: ${issue.message}`);
+    expect(warnings.join("\n")).toMatch(/PINNED_GAIN_PEAK_CONFLICT/);
+    expect(warnings.join("\n")).toMatch(/1\.50 dBFS/);
+    // A pin that opens a severe planned step against the neighbor.
+    const steppy = catalog.service.updateSetPlan({
+      setPlanId: created.plan.id,
+      setGain: { entryId: created.plan.entries[1]!.id, gainDb: -5 },
+    });
+    const stepWarnings = steppy.validation.warnings
+      .map((issue) => `${issue.code}: ${issue.message}`)
+      .join("\n");
+    expect(stepWarnings).toMatch(/PINNED_GAIN_STEP_CONFLICT/);
+    // Out-of-bounds pins are rejected with the actual bounds.
+    expect(() =>
+      catalog.service.updateSetPlan({
+        setPlanId: created.plan.id,
+        setGain: { entryId: created.plan.entries[0]!.id, gainDb: -6.5 },
+      }),
+    ).toThrow(/level-match gain bounds/);
+  });
+
+  it("re-derives legacy unmarked gains on edit but freezes them for replay", () => {
+    const catalog = runtime();
+    const a = seedTrack(catalog, { title: "L1", artist: "A", bpm: 174, camelot: "11A", energy: 6 });
+    const b = seedTrack(catalog, { title: "L2", artist: "B", bpm: 174, camelot: "12A", energy: 6 });
+    stubDescriptors(catalog, a, { energy: 0.7 }, { bpm: 174, integratedLufs: -9 });
+    stubDescriptors(catalog, b, { energy: 0.7 }, { bpm: 174, integratedLufs: -11 });
+    const created = createPlan(catalog, {
+      name: "Legacy",
+      targetDurationMs: 300_000,
+      startTrackId: a,
+      endTrackId: b,
+      seed: 1,
+    });
+    // Strip provenance: a plan exactly as stored before L01.
+    const legacy = {
+      ...created.plan,
+      entries: created.plan.entries.map((entry) => ({
+        ...entry,
+        gainSource: undefined,
+        gainTrackId: undefined,
+        gainPolicy: undefined,
+      })),
+    };
+    catalog.setPlans.save(legacy, 1, created.explanation);
+    const stored = catalog.service.getSetPlan(legacy.id);
+    expect(stored.entries[0]!.gainSource).toBeUndefined();
+    // A no-op rename edit re-derives every derived gain (same values �
+    // deterministic policy, same inputs) and stamps provenance.
+    const renamed = catalog.service.updateSetPlan({ setPlanId: legacy.id, name: "Legacy 2" });
+    for (const [index, entry] of renamed.plan.entries.entries()) {
+      expect(entry.gainDb).toBe(created.plan.entries[index]!.gainDb);
+      expect(entry.gainSource).toBe("derived");
+    }
   });
 });

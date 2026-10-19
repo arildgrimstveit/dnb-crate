@@ -2,6 +2,7 @@ import * as z from "zod/v4";
 import { transitionTypeSchema } from "../transition-type.ts";
 import { renderReadinessSchema } from "../render-contracts.ts";
 import { joinUnresolvedOutcomeSchema, resolvedJoinContextSchema } from "./resolved-join.ts";
+import { LEVEL_MATCH_GAIN_MAX_DB, LEVEL_MATCH_GAIN_MIN_DB } from "../constants.ts";
 import {
   descriptorFiltersSchema,
   genreFiltersSchema,
@@ -141,6 +142,17 @@ export const setPlanEntrySchema = z.object({
   // verbatim; absent means the rate is chain-derived.
   rateSource: z.literal("pinned").optional(),
   gainDb: z.number(),
+  // L01: gain provenance. "pinned" survives rebuilds verbatim (setGain);
+  // "derived" re-derives on every rebuild; absent is legacy (frozen for
+  // replay, re-derived on the first edit — never an invented pin).
+  gainSource: z.enum(["pinned", "derived"]).optional(),
+  gainTrackId: z.string().optional().describe("Track identity the gain was decided for (L01)"),
+  gainPolicy: z
+    .number()
+    .int()
+    .nonnegative()
+    .optional()
+    .describe("Level-match policy version that produced this gain (L01)"),
   transitionToNext: transitionPlanSchema.nullable(),
 });
 
@@ -329,6 +341,25 @@ export const updateSetPlanInputSchema = z
         playbackRate: z.number().positive().max(2),
       })
       .optional(),
+    setGain: z
+      .object({
+        entryId: z.string().uuid(),
+        gainDb: z
+          .number()
+          .min(LEVEL_MATCH_GAIN_MIN_DB)
+          .max(LEVEL_MATCH_GAIN_MAX_DB)
+          .describe(
+            `Deliberate per-deck gain pin in dB (bounds ${LEVEL_MATCH_GAIN_MIN_DB}..${LEVEL_MATCH_GAIN_MAX_DB}). Survives rebuilds verbatim; infeasible pins are reported as validation warnings, not silently clamped.`,
+          ),
+      })
+      .optional()
+      .describe("Pin one entry's gain (L01 provenance: gainSource=pinned)."),
+    clearGain: z
+      .object({
+        entryId: z.string().uuid(),
+      })
+      .optional()
+      .describe("Remove a deliberate gain pin; the gain re-derives from the level-match policy."),
     applyTransition: z
       .object({
         entryId: z.string().uuid(),
@@ -359,6 +390,8 @@ export const updateSetPlanInputSchema = z
       value.setTrim !== undefined ||
       value.setTransition !== undefined ||
       value.setPlaybackRate !== undefined ||
+      value.setGain !== undefined ||
+      value.clearGain !== undefined ||
       value.applyTransition !== undefined ||
       value.moveEntry !== undefined,
     { message: "Provide at least one edit" },

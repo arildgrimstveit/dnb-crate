@@ -30,6 +30,7 @@ import { migration025RenderPublishGuard } from "./migrations/025_render_publish_
 import { migration026StageContentIdentity } from "./migrations/026_stage_content_identity.ts";
 import { migration027StoredJoinContracts } from "./migrations/027_stored_join_contracts.ts";
 import { migration028TrackLoudness } from "./migrations/028_track_loudness.ts";
+import { migration029EntryGainProvenance } from "./migrations/029_entry_gain_provenance.ts";
 
 export type Migration = {
   id: number;
@@ -67,6 +68,7 @@ const MIGRATIONS: Migration[] = [
   migration026StageContentIdentity,
   migration027StoredJoinContracts,
   migration028TrackLoudness,
+  migration029EntryGainProvenance,
 ];
 
 export function runMigrations(db: SqliteDatabase): void {

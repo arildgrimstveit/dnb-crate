@@ -64,7 +64,7 @@ export function registerPlansTools(server: McpServer, service: CatalogService): 
     {
       title: "Update set plan",
       description:
-        "Apply an explicit edit: rename, replace a track, change a trim, change a transition, set playback rate, apply a plan_transition proposal, or reorder an entry. The server rebuilds timeline positions.",
+        "Apply an explicit edit: rename, replace a track, change a trim, change a transition, set playback rate, pin or clear a gain (setGain/clearGain), apply a plan_transition proposal, or reorder an entry. The server rebuilds timeline positions. Gains carry provenance: only setGain pins survive rebuilds verbatim; derived gains re-derive from the level-match policy.",
       inputSchema: updateSetPlanInputSchema,
       outputSchema: toolResultSchema(createSetPlanDataSchema),
       annotations: { readOnlyHint: false, idempotentHint: false },

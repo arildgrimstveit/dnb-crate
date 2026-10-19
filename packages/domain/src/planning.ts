@@ -41,6 +41,21 @@ export type SetPlanEntry = {
    * legacy and derived entries, which means "derived". */
   rateSource?: "pinned";
   gainDb: number;
+  /** L01 (19 October loudness investigation): provenance of `gainDb`.
+   * "pinned" marks a deliberate user gain (setGain) that survives
+   * rebuilds verbatim; "derived" marks a gain computed by the level-match
+   * policy, re-derived on every rebuild. Absent means LEGACY (written
+   * before provenance existed): the value stays frozen for replay of
+   * historical renders, but the first edit re-derives it — a legacy gain
+   * is never treated as an invented user pin. */
+  gainSource?: "pinned" | "derived";
+  /** Track identity the gain was decided for (L01 binding): a derived or
+   * pinned gain never survives onto a different track's entry. */
+  gainTrackId?: string;
+  /** Level-match policy version that produced this gain (see
+   * LEVEL_MATCH_GAIN_POLICY_VERSION); stale-policy derived gains
+   * re-derive. */
+  gainPolicy?: number;
   transitionToNext: TransitionPlan | null;
 };
 

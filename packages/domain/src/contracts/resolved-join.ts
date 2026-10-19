@@ -94,6 +94,12 @@ export const resolvedJoinGainSchema = z.object({
    * (not yet decided) — unknown stays unknown. */
   gainDb: z.number().nullable(),
   source: z.enum(["derived", "pinned"]),
+  /** L01: level-match policy version that decided this gain, and the
+   * track identity it belongs to — a gain never survives onto a
+   * different track's entry. Optional for backward compatibility with
+   * contracts stamped before provenance existed. */
+  policyVersion: z.number().int().nonnegative().optional(),
+  trackId: z.string().optional(),
 });
 
 export const resolvedJoinContextSchema = z.object({
@@ -150,7 +156,12 @@ export type JoinInputs = {
     type: "crossfade" | "phrase_mix" | "bass_swap";
     params: Record<string, number | string | boolean>;
   };
-  gain: { gainDb: number | null; source: "derived" | "pinned" };
+  gain: {
+    gainDb: number | null;
+    source: "derived" | "pinned";
+    policyVersion?: number;
+    trackId?: string;
+  };
 };
 
 export type JoinResolution =

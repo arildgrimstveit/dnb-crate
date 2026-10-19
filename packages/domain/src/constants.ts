@@ -224,6 +224,16 @@ export const LOUDNESS_STEP_SEVERE_LU = 3;
 export const LOUDNESS_MEASUREMENT_POLICY_ID = "endpoint-step-v1";
 export const LEVEL_MATCH_GAIN_MIN_DB = -6;
 export const LEVEL_MATCH_GAIN_MAX_DB = 3;
+/**
+ * L01 (19 October loudness investigation): version of the level-match gain
+ * policy stamped on every derived gain. A derived gain is only reused when
+ * its policy version is current AND it was derived for the same track; a
+ * policy bump re-derives every non-pinned gain on the next rebuild. The
+ * 19 October incident: a replacement inherited the replaced track's
+ * -0.1 dB (Feel Love Again's +1.9 dBTP source wanted -1.9 dB) because any
+ * prior numeric gain was treated as pinned forever.
+ */
+export const LEVEL_MATCH_GAIN_POLICY_VERSION = 1;
 export const RENDER_JOB_LIST_LIMIT_MAX = 50;
 export const FFMPEG_STDERR_LIMIT_BYTES = 32 * 1024;
 export const FFMPEG_ARGV_SOFT_LIMIT = 7_000;
