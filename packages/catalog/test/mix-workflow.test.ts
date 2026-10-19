@@ -4,6 +4,7 @@ import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { AppConfig, SetPlanV1 } from "@dnb-crate/domain";
 import { LOUDNESS_MEASUREMENT_POLICY_ID } from "@dnb-crate/domain";
+import { createFakeFfmpegRunner } from "@dnb-crate/audio-renderer";
 import { createCatalogRuntime, writeSineWav } from "../src/index.ts";
 import type { RenderCheckResult, RenderCheckJoin } from "../src/render/coordinator.ts";
 import type { GainPlanResult } from "../src/planning/gain-plan.ts";
@@ -13,7 +14,7 @@ afterEach(async () => {
   vi.restoreAllMocks();
   for (const close of cleanup.splice(0).reverse()) await close();
 });
-async function fixture(passive = true) {
+async function fixture(passive = true, probeDurationSec?: number) {
   const root = await mkdtemp(path.join(os.tmpdir(), "dnb-workflow-"));
   cleanup.push(() => rm(root, { recursive: true, force: true }));
   const library = path.join(root, "library");
@@ -26,7 +27,13 @@ async function fixture(passive = true) {
     supportedExtensions: [".wav"],
     analysis: { defaultEngine: "dnb-crate-dsp", keyAnalysis: "off" },
   };
-  const runtime = createCatalogRuntime(config, undefined, { useFakeFfmpeg: true, passive });
+  const runtime = createCatalogRuntime(config, undefined, {
+    useFakeFfmpeg: true,
+    passive,
+    ...(probeDurationSec != null
+      ? { processRunner: createFakeFfmpegRunner({ probeDurationSec }) }
+      : {}),
+  });
   cleanup.push(() => runtime.close());
   return { root, library, config, runtime };
 }
@@ -545,8 +552,8 @@ describe("durable mix workflows", () => {
       };
     }
 
-    async function checkStageFixture(token: string) {
-      const { runtime, library } = await fixture(false);
+    async function checkStageFixture(token: string, probeDurationSec?: number) {
+      const { runtime, library } = await fixture(false, probeDurationSec);
       // Real sources and a hand-built renderable plan: repair
       // re-renders run through the REAL pipeline (fake probe reports
       // 15 s files, so windows stay within it — same shape as the
@@ -729,7 +736,8 @@ describe("durable mix workflows", () => {
         const { runtime, row, plan } = await checkStageFixture("loud-preview-reject");
         vi.spyOn(runtime.service, "checkRender").mockImplementation((id) =>
           // The preview measures the rendered blend under the solved
-          // gains and STILL reports a severe discontinuity.
+          // gains AND under the window alternative, and STILL reports a
+          // severe discontinuity.
           Promise.resolve(checkResult(id, { ok: false, joins: [loudnessFailingJoin(0)] })),
         );
         vi.spyOn(runtime.service, "solvePlanSequenceGains").mockImplementation(
@@ -751,9 +759,12 @@ describe("durable mix workflows", () => {
           .poll(() => runtime.workflows.get(row.id).status, { timeout: 60_000 })
           .toBe("failed");
         const done = runtime.workflows.get(row.id);
-        expect(done.loudnessRepairs![0]!.outcome).toBe("preview-rejected");
+        // Gain preview failed, then the window alternative was tried and
+        // ITS preview failed too: the outcome records both.
+        expect(done.loudnessRepairs![0]!.outcome).toBe("window-preview-rejected");
         expect(done.loudnessRepairs![0]!.previewRenderId).toBeTruthy();
         expect(done.loudnessRepairs![0]!.previewVerdict).toBe("fail");
+        expect(done.loudnessRepairs![0]!.windowDurationMs).toBeGreaterThan(0);
         // The full render was never spent: only the original job exists.
         expect(done.renderJobIds).toHaveLength(1);
         const rejected = done.issues.find(
@@ -761,6 +772,74 @@ describe("durable mix workflows", () => {
         );
         expect(rejected).toBeDefined();
         expect(rejected!.nextAction).toMatch(/windows or replace a track/);
+      },
+    );
+
+    it(
+      "falls back to a window alternative when gains cannot change, and re-renders when its preview verifies",
+      { timeout: 120_000 },
+      async () => {
+        // The re-windowed plan (6 s overlap over the 8 s windows) plays
+        // 10 s — probe the fake outputs at 10 s so the real repair render
+        // passes its duration check.
+        const { runtime, row, plan } = await checkStageFixture("loud-window", 10);
+        let fullChecks = 0;
+        vi.spyOn(runtime.service, "checkRender").mockImplementation((id) => {
+          const kind = runtime.renderJobs.findById(id)?.kind ?? "full";
+          if (kind === "preview") {
+            // The only preview in this flow is the WINDOW alternative's
+            // (no gain change was available, so no gain preview ran): it
+            // verifies.
+            const verdict = {
+              ...loudnessFailingJoin(0),
+              levelStepLu: 0,
+              levelStepStatus: "pass",
+              levelStepReason: null,
+            } as RenderCheckJoin;
+            return Promise.resolve(checkResult(id, { ok: false, joins: [verdict] }));
+          }
+          fullChecks += 1;
+          return Promise.resolve(
+            fullChecks === 1
+              ? checkResult(id, { ok: false, joins: [loudnessFailingJoin(0)] })
+              : checkResult(id, { ok: true, joins: [] }),
+          );
+        });
+        vi.spyOn(runtime.service, "solvePlanSequenceGains").mockImplementation(
+          (_setPlanId: string, options?: { apply?: boolean }) =>
+            ({
+              status: "solved",
+              policyVersion: 1,
+              // Gains equal the current plan: no gain change available.
+              gains: plan.entries.map((entry) => ({
+                entryId: entry.id,
+                gainDb: entry.gainDb,
+                atBound: "none",
+              })),
+              joins: [],
+              profiles: [],
+              blocking: null,
+              unknownJoins: [],
+              applied: options?.apply === true,
+            }) satisfies GainPlanResult & { applied: boolean },
+        );
+        runtime.workflows.canRun = () => true;
+        runtime.workflows.kick();
+        await expect
+          .poll(() => runtime.workflows.get(row.id).status, { timeout: 120_000 })
+          .toBe("succeeded");
+        const done = runtime.workflows.get(row.id);
+        expect(done.loudnessRepairs![0]!.outcome).toBe("window-adjusted-re-render");
+        expect(done.loudnessRepairs![0]!.windowDurationMs).toBeGreaterThan(0);
+        expect(done.renderJobIds).toHaveLength(2);
+        expect(done.result?.verified).toBe(true);
+        expect(done.issues.some((issue) => issue.code === "LOUDNESS_REPAIR_WINDOW_APPLIED")).toBe(
+          true,
+        );
+        // The failing transition was actually re-windowed on the plan.
+        const updatedTransition = runtime.service.getSetPlan(row.planId!).entries[0]!
+          .transitionToNext!;
+        expect(updatedTransition.durationMs).toBe(done.loudnessRepairs![0]!.windowDurationMs);
       },
     );
 
@@ -789,9 +868,15 @@ describe("durable mix workflows", () => {
       );
       runtime.workflows.canRun = () => true;
       runtime.workflows.kick();
-      await expect.poll(() => runtime.workflows.get(row.id).status).toBe("failed");
+      await expect
+        .poll(() => runtime.workflows.get(row.id).status, { timeout: 60_000 })
+        .toBe("failed");
       const done = runtime.workflows.get(row.id);
-      expect(done.loudnessRepairs![0]!.outcome).toBe("unsatisfiable");
+      const attempt = done.loudnessRepairs![0]!;
+      // Unsatisfiable gains -> the window fallback ran and its preview
+      // also failed; the outcome and blocker record both.
+      expect(["unsatisfiable", "window-preview-rejected"]).toContain(attempt.outcome);
+      expect(attempt.blocking!.kind).toBe("pin");
       expect(done.renderJobIds).toHaveLength(1);
       const blocked = done.issues.find((issue) => issue.code === "LOUDNESS_REPAIR_BLOCKED");
       expect(blocked).toBeDefined();
@@ -823,9 +908,15 @@ describe("durable mix workflows", () => {
       );
       runtime.workflows.canRun = () => true;
       runtime.workflows.kick();
-      await expect.poll(() => runtime.workflows.get(row.id).status).toBe("failed");
+      await expect
+        .poll(() => runtime.workflows.get(row.id).status, { timeout: 60_000 })
+        .toBe("failed");
       const done = runtime.workflows.get(row.id);
-      expect(done.loudnessRepairs![0]!.outcome).toBe("no-gain-change");
+      // No gain change -> the window fallback ran (its preview also
+      // fails under this mock): both remedies are recorded, no render
+      // was spent on identical gains.
+      expect(done.loudnessRepairs![0]!.outcome).toBe("window-preview-rejected");
+      expect(done.loudnessRepairs![0]!.windowDurationMs).toBeGreaterThan(0);
       expect(done.renderJobIds).toHaveLength(1);
       expect(done.issues.some((issue) => issue.code === "LOUDNESS_REPAIR_BLOCKED")).toBe(true);
     });

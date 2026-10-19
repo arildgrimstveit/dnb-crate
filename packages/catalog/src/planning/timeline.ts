@@ -1251,6 +1251,8 @@ export function buildEntries(
             : null,
         predictedEndpointStepLu: profile.predictedEndpointStepLu,
         endpointVerdict: profile.endpointVerdict,
+        predictedBodyStepLu: profile.predictedBodyStepLu,
+        predictedOverlapExcursionLu: profile.predictedOverlapExcursionLu,
         regions: {
           outgoingSolo:
             profile.regions.outgoingSolo.medianLufs == null

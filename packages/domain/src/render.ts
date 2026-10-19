@@ -88,6 +88,8 @@ export type RenderManifestTrack = {
     ungainedDifferenceLu: number | null;
     predictedEndpointStepLu: number | null;
     endpointVerdict: { status: "pass" | "review" | "fail" | "unmeasured"; reason: string | null };
+    predictedBodyStepLu?: number | null;
+    predictedOverlapExcursionLu?: number | null;
     regions: {
       outgoingSolo: { medianLufs: number; coverage: number } | null;
       incomingSolo: { medianLufs: number; coverage: number } | null;

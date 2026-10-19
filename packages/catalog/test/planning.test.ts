@@ -778,7 +778,9 @@ describe("planner tempo matching", () => {
     expect(context!.geometry.outgoingRate).toBe(1);
     expect(context!.evidence.outgoingFingerprint).toBe("fp-alpha");
     expect(context!.schemaVersion).toBe(1);
-    expect(context!.policyVersion).toBe(1);
+    // Bumped to 2 with the loudness-continuity work (predicted profiles
+    // frozen into contracts; planning behavior changed).
+    expect(context!.policyVersion).toBe(2);
     // Retired: the legacy flag is no longer stamped beside the contract.
     expect(params.recipeVersion).toBeUndefined();
   });

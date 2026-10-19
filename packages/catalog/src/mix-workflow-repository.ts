@@ -46,6 +46,9 @@ export type MixWorkflow = {
      * arithmetic cannot model EQ, crossfade summation or stretch. */
     previewRenderId?: string | null;
     previewVerdict?: "pass" | "review" | "fail" | "unmeasured" | null;
+    /** L06 window remedy: the alternative transition duration tried for
+     * the failing join (null when this attempt tried none). */
+    windowDurationMs?: number | null;
     outcome: string;
     blocking: { kind: string; entryIndex: number; joinIndex: number | null; detail: string } | null;
   }>;

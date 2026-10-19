@@ -21,7 +21,16 @@ import type { PhraseBarCount } from "../constants.ts";
  * change so stored contexts record which rules produced them.
  */
 
-export const JOIN_RESOLUTION_POLICY_VERSION = 1;
+/**
+ * Join-resolution policy identity. Bumped to 2 with the 19 October
+ * loudness-continuity work: resolution now freezes a predicted
+ * loudness profile into the contract (L03) and the gain decision
+ * carries L01 provenance; planning behavior changed (sequence-solver
+ * adjusted gains after placement, L04). Existing stamped contracts
+ * remain readable (the loudness block is additive-optional) — the bump
+ * marks NEW resolutions so provenance stays attributable.
+ */
+export const JOIN_RESOLUTION_POLICY_VERSION = 2;
 
 export const phraseBarCountSchema = z.union([
   z.literal(8),
@@ -128,6 +137,14 @@ export const resolvedJoinLoudnessSchema = z.object({
     status: z.enum(["pass", "review", "fail", "unmeasured"]),
     reason: z.string().nullable(),
   }),
+  /** Predicted incoming-body step against the post anchor (same deck):
+   * a compensated quiet intro becomes a later blast here. Null when
+   * no body window is measurable. */
+  predictedBodyStepLu: z.number().nullable(),
+  /** Predicted worst overlap excursion beyond the 3 LU endpoint
+   * envelope (positive swell / negative hole). Null when no excursion
+   * met the threshold or evidence is missing. */
+  predictedOverlapExcursionLu: z.number().nullable(),
   regions: z.object({
     outgoingSolo: resolvedJoinRegionSchema.nullable(),
     incomingSolo: resolvedJoinRegionSchema.nullable(),

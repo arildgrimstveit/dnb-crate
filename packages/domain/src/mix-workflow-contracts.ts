@@ -58,6 +58,9 @@ export const mixWorkflowDataSchema = z.object({
         renderJobId: z.string().nullable(),
         previewRenderId: z.string().nullable().optional(),
         previewVerdict: z.enum(["pass", "review", "fail", "unmeasured"]).nullable().optional(),
+        /** L06 window remedy: the alternative transition duration tried
+         * for the failing join (absent when this attempt tried none). */
+        windowDurationMs: z.number().int().positive().nullable().optional(),
         outcome: z.string(),
         blocking: z
           .object({

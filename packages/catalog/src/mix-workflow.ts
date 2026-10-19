@@ -622,21 +622,149 @@ export class MixWorkflowCoordinator {
           renderJobId: null as string | null,
           previewRenderId: null as string | null,
           previewVerdict: null as "pass" | "review" | "fail" | "unmeasured" | null,
+          windowDurationMs: null as number | null,
           outcome: "",
           blocking: solved.status === "unsatisfiable" ? solved.blocking : null,
         };
         row.loudnessRepairs = [...repairAttempts, attempt];
+        // Short-preview verification of the failing join under whatever
+        // the current plan says (solved gains, or a window alternative):
+        // a preview that still measures a SEVERE discontinuity rejects
+        // the remedy before a full render is spent. Review/unmeasured
+        // previews proceed — the full render stays authoritative.
+        const verifyPreview = async (
+          transitionId: string,
+        ): Promise<"pass" | "review" | "fail" | "unmeasured" | "unavailable"> => {
+          const preview = await this.service.createTransitionPreview({
+            setPlanId: row.planId!,
+            transitionId,
+          });
+          const previewDone = await this.service.waitForRenderJob(preview.job.id, 180_000);
+          if (
+            previewDone.status !== "succeeded" ||
+            this.get(row.id).status === "cancelled" ||
+            this.stopped
+          ) {
+            return "unavailable";
+          }
+          const previewCheck = await this.service.checkRender(previewDone.id, this.abort.signal, {
+            audioVerification: "off",
+          });
+          const previewJoin = previewCheck.joins[0];
+          attempt.previewRenderId = previewDone.id;
+          attempt.previewVerdict = previewJoin?.levelStepStatus ?? "unmeasured";
+          return attempt.previewVerdict;
+        };
+        // L06 window remedy: when gains cannot fix the join (solver
+        // unsatisfiable, no change available, or the gain preview still
+        // fails), try a different OVERLAP LENGTH for the failing join —
+        // a shorter or re-anchored blend changes what actually plays.
+        // At most one window attempt per workflow; each candidate is
+        // preview-verified before a full render is spent.
+        const tryWindowRemedy = async (): Promise<
+          { scheduled: true; renderJobId: string } | { scheduled: false; reason: string }
+        > => {
+          if (repairAttempts.some((prior) => prior.windowDurationMs != null)) {
+            return {
+              scheduled: false,
+              reason: "window remedy already tried in an earlier attempt",
+            };
+          }
+          const failingOrder = levelBlocked[0]!.order;
+          const entry = this.service.getSetPlan(row.planId!).entries[failingOrder];
+          const transition = entry?.transitionToNext ?? null;
+          if (!entry || !transition) {
+            return { scheduled: false, reason: "failing join has no editable transition" };
+          }
+          const barMs =
+            planRow.targetBpm != null && planRow.targetBpm > 0
+              ? (4 * 60_000) / planRow.targetBpm
+              : (4 * 60_000) / 174;
+          // A candidate that does not FIT the current windows is not a
+          // candidate: the overlap must leave a playable body on both
+          // sides. Bound alternatives to the smaller window minus a
+          // conservative body on each side.
+          const incomingEntry =
+            this.service.getSetPlan(row.planId!).entries[failingOrder + 1] ?? null;
+          const maxOverlap = Math.min(
+            entry.sourceEndMs - entry.sourceStartMs - 2_000,
+            incomingEntry
+              ? incomingEntry.sourceEndMs - incomingEntry.sourceStartMs - 2_000
+              : entry.sourceEndMs - entry.sourceStartMs - 2_000,
+          );
+          const candidates = [
+            Math.round(8 * barMs),
+            Math.round(16 * barMs),
+            Math.round(transition.durationMs / 2),
+          ]
+            .map((ms) =>
+              Math.min(Math.max(1_000, Math.min(120_000, ms)), Math.max(1_000, maxOverlap)),
+            )
+            .filter((ms, index, all) => all.indexOf(ms) === index)
+            .filter((ms) => Math.abs(ms - transition.durationMs) >= 500);
+          if (candidates.length === 0) {
+            return { scheduled: false, reason: "no alternative overlap length available" };
+          }
+          const alternative = candidates[0]!;
+          try {
+            this.service.updateSetPlan({
+              setPlanId: row.planId!,
+              setTransition: {
+                entryId: entry.id,
+                type: transition.type,
+                durationMs: alternative,
+              },
+            });
+          } catch (error) {
+            return {
+              scheduled: false,
+              reason: `window alternative ${alternative} ms was rejected by plan validation: ${error instanceof Error ? error.message : String(error)}`,
+            };
+          }
+          attempt.windowDurationMs = alternative;
+          const verdict = await verifyPreview(transition.id);
+          if (verdict === "fail") {
+            return {
+              scheduled: false,
+              reason: `window alternative ${alternative} ms still measures a severe discontinuity in preview`,
+            };
+          }
+          const repairRenderId = crypto.randomUUID();
+          attempt.outcome = "window-adjusted-re-render";
+          attempt.renderJobId = repairRenderId;
+          row.renderJobId = repairRenderId;
+          if (!row.renderJobIds.includes(repairRenderId)) row.renderJobIds.push(repairRenderId);
+          row.stage = "render";
+          row.progress = null;
+          row.issues.push({
+            ...this.issue(
+              "LOUDNESS_REPAIR_WINDOW_APPLIED",
+              "check",
+              `Loudness repair: gains could not fix join ${failingOrder}, so the transition was re-windowed to ${alternative} ms and preview-verified (${verdict}); re-rendering and re-checking.`,
+              "No action needed; the workflow re-verifies the repaired render before delivering.",
+            ),
+            severity: "warning",
+          });
+          return { scheduled: true, renderJobId: repairRenderId };
+        };
         const currentGains = new Map(planRow.entries.map((entry) => [entry.id, entry.gainDb]));
         const gainsChanged =
           solved.status === "solved" &&
           solved.gains.some((gain) => currentGains.get(gain.entryId) !== gain.gainDb);
         if (solved.status === "unsatisfiable" || !gainsChanged) {
-          // Honest, actionable termination: the solver names the exact
-          // blocking pin/bound/window, or reports that the current gains
-          // already are the optimum the solver can reach — the failure
-          // needs window/track repair, which is deliberately not
-          // automated yet.
+          // Gains cannot fix this join. Try the window remedy before
+          // terminating; if that is unavailable or its preview also
+          // fails, stop actionably — the exact blocking constraint is
+          // named, limits are never silently widened.
+          const windowAttempt = await tryWindowRemedy();
+          if (windowAttempt.scheduled) {
+            this.repository.save(row);
+            return;
+          }
           attempt.outcome = solved.status === "unsatisfiable" ? "unsatisfiable" : "no-gain-change";
+          if (attempt.windowDurationMs != null) {
+            attempt.outcome = "window-preview-rejected";
+          }
           row.result = {
             verified: false,
             master: job.outputRootRelativePath,
@@ -650,11 +778,9 @@ export class MixWorkflowCoordinator {
               "LOUDNESS_REPAIR_BLOCKED",
               "check",
               solved.status === "unsatisfiable"
-                ? `Loudness repair could not find feasible gains: ${solved.blocking!.kind} — ${solved.blocking!.detail}.`
-                : "Loudness repair found no gain adjustment to make: the solved chain equals the current gains, so the failure needs a window or track change (not yet automated).",
-              solved.status === "unsatisfiable"
-                ? "Adjust the named pin/headroom constraint or try different windows/tracks in plan:update, then start a new workflow."
-                : "Adjust the failing join's windows or replace a track via plan:update, then start a new workflow.",
+                ? `Loudness repair could not find feasible gains: ${solved.blocking!.kind} — ${solved.blocking!.detail}.${attempt.windowDurationMs != null ? ` A ${attempt.windowDurationMs} ms window alternative was tried and its preview still failed (${windowAttempt.reason}).` : ""}`
+                : `Loudness repair found no gain adjustment to make.${attempt.windowDurationMs != null ? ` A ${attempt.windowDurationMs} ms window alternative was tried and its preview still failed (${windowAttempt.reason}).` : ""} The failure needs a window or track change beyond the automated remedies.`,
+              "Adjust the failing join's windows or replace a track via plan:update, then start a new workflow.",
             ),
           );
           this.repository.save(row);
@@ -673,49 +799,44 @@ export class MixWorkflowCoordinator {
           const transitionId =
             this.service.getSetPlan(row.planId!).entries[failingOrder]?.transitionToNext?.id ??
             null;
+          let previewRejected: string | null = null;
           if (transitionId != null) {
-            const preview = await this.service.createTransitionPreview({
-              setPlanId: row.planId!,
-              transitionId,
-            });
-            const previewDone = await this.service.waitForRenderJob(preview.job.id, 180_000);
-            if (
-              previewDone.status === "succeeded" &&
-              this.get(row.id).status !== "cancelled" &&
-              !this.stopped
-            ) {
-              const previewCheck = await this.service.checkRender(
-                previewDone.id,
-                this.abort.signal,
-                {
-                  audioVerification: "off",
-                },
-              );
-              const previewJoin = previewCheck.joins[0];
-              attempt.previewRenderId = previewDone.id;
-              attempt.previewVerdict = previewJoin?.levelStepStatus ?? "unmeasured";
-              if (previewJoin?.levelStepStatus === "fail") {
-                attempt.outcome = "preview-rejected";
-                row.result = {
-                  verified: false,
-                  master: job.outputRootRelativePath,
-                  listen: job.listenRootRelativePath,
-                  trackCount: this.service.getSetPlan(row.planId!).entries.length,
-                  durationMs: check.durationMs,
-                };
-                row.status = "failed";
-                row.issues.push(
-                  this.issue(
-                    "LOUDNESS_REPAIR_PREVIEW_REJECTED",
-                    "check",
-                    `Short-preview verification of the solved gains still measures a severe loudness discontinuity (${previewJoin.levelStepReason}); the full render was not spent.`,
-                    "The gain arithmetic cannot fix this join - adjust its windows or replace a track via plan:update, then start a new workflow.",
-                  ),
-                );
-                this.repository.save(row);
-                return;
-              }
+            const verdict = await verifyPreview(transitionId);
+            if (verdict === "fail") {
+              previewRejected = "the gain preview still measures a severe discontinuity";
             }
+          }
+          if (previewRejected != null) {
+            // The gain proposal is dead — but a different window may
+            // still fix what the blend actually plays. Try it before
+            // declaring failure.
+            const windowAttempt = await tryWindowRemedy();
+            if (windowAttempt.scheduled) {
+              this.repository.save(row);
+              return;
+            }
+            attempt.outcome = "preview-rejected";
+            if (attempt.windowDurationMs != null) {
+              attempt.outcome = "window-preview-rejected";
+            }
+            row.result = {
+              verified: false,
+              master: job.outputRootRelativePath,
+              listen: job.listenRootRelativePath,
+              trackCount: this.service.getSetPlan(row.planId!).entries.length,
+              durationMs: check.durationMs,
+            };
+            row.status = "failed";
+            row.issues.push(
+              this.issue(
+                "LOUDNESS_REPAIR_PREVIEW_REJECTED",
+                "check",
+                `Short-preview verification still measures a severe loudness discontinuity (${previewRejected}; ${windowAttempt.reason}); the full render was not spent.`,
+                "The gain and window remedies cannot fix this join - adjust its windows or replace a track via plan:update, then start a new workflow.",
+              ),
+            );
+            this.repository.save(row);
+            return;
           }
           const repairRenderId = crypto.randomUUID();
           attempt.outcome = "gain-adjusted-re-render";
