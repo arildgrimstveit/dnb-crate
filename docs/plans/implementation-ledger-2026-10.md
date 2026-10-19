@@ -692,7 +692,7 @@ the alignment-validity flag).
 
 | Q04 owner decision (18 Oct): the 2 LU gain guard is REMOVED - the section-aware body value is the gain input whenever a series exists (set reference from the same inputs; integrated = fallback only). Safety: the Oct 13 A/B already covered the envelope (full solver gains, inaudible, sub-1.5 dB shifts). Failing-first verified (sub-threshold case flips +0.5/-0.5 -> 0/0; integrated-only fallback unchanged); suites green (553). Existing tracks adopt body gains as they are re-analyzed | Delivered | `dee3ff8` |
 
-## Loudness continuity: L00-L04 (19 October 2026)
+## Loudness continuity: L00-L06 (19 October 2026)
 
 Source plan: `docs/plans/dnb-crate-review-and-next-steps.md` (Part II, the 19 October incident
 investigation). Dependency order followed: L00 first; L01/L02 independent; L03 after L02;
