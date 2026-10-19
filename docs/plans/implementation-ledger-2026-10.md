@@ -730,6 +730,17 @@ Remaining for the owner: L07's frozen-corpus tuning and matched-volume listening
 on the real material (both incident masters and the manual repair are exposed tuning cases),
 and the release report.
 
+## Rollout evidence (19 October, owner session)
+
+| Item | Result |
+| --- | --- |
+| Library backfill (`analysis:loudness`) | 631/631 tracks measured, 0 failures, 0 reused — the incident catalog's zero-loudness-row state fully repaired |
+| Incident re-proof (`tools/scripts/incident-reproof.mts`) | all three saved masters can no longer be called verified: the reported pair -6.5 LU (fail) and the opener +5.0 LU (fail) in every version; the manual repair's pair passes its endpoint (-0.2 LU) while its opener still fails — exactly the plan's acceptance |
+| Real-catalog proof workflow (`tools/scripts/proof-workflow.mts`, 15 min liquid seed 41) | VERIFIED in 1.2 min, zero repairs, 4 tracks, worst handover step 1.10 LU (budget 2, aim 1); frozen-contract predicted-vs-measured deltas 0.1-1.1 LU |
+| Matched-volume listening kit (`tools/scripts/listening-kit.mts`) | 9 clips at -18 LUFS: the verified mix's three handovers plus the incident controls (-6.5 pair, +5 opener, review-band joins) — owner judgment pending |
+| Window remedy class shipped | gains -> window alternative (bounded, clamped to hostable overlaps, preview-gated, one per workflow) with both remedies named on terminal failure; track replacement stays manual by design |
+| Resolution identity | JOIN_RESOLUTION_POLICY_VERSION bumped to 2 (predicted profiles + gain provenance in contracts) |
+
 | L05 output gating (core) | Delivered | `7967ec4` |
 
 | L05 core detail: ONE continuous ebur128 pass over the master (render/loudness-check.ts) evaluated per join against the manifest's placed geometry - endpoint anchors (8-bar aim, 4-bar minimum, 90% coverage, 3 s trailing-window skip), bar-aggregated overlap trajectory (excursions beyond 3 LU outside the endpoint envelope lasting >= 1 bar), incoming native body check; verdicts keep the L00 budget with worst-of aggregation and per-join levelCheckDetail evidence. checkRender measures once, persists the verdict SEPARATELY from job completion keyed by render id + output checksum + policy (migration 031), reuses it for unchanged bytes, re-measures + warns on mutation (manifest checksum mismatch), and bumps the policy identity to output-curve-v1. Fake runner supports scripted per-frame curves and full-length curves for runner-written outputs. Acceptance: the reported master (-6.5) and opener (+4.5) still rejected with curve anchors reported; overlap hole/swell, body blast, sub-bar dips, trailing-window skip, neighbor cap and bar-length derivation pinned in pure tests; verdict reuse and mutation invalidation proven end-to-end. Publication fencing (staged, claim-guarded listen publication; job-id-named masters) already shipped with S5/T3/R12 and is relied on unchanged | Delivered (core) | `7967ec4` |
