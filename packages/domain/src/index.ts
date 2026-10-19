@@ -197,6 +197,7 @@ export {
 } from "./tempo.ts";
 export {
   solveSetGains,
+  solveSequenceGains,
   windowShortTermLoudness,
   isValidShortTermLufs,
   assessLoudnessEvidence,
@@ -205,6 +206,9 @@ export {
   LOUDNESS_EVIDENCE_POLICY_VERSION,
   type SetGainEntry,
   type SetGainSolution,
+  type SequenceGainEntry,
+  type SequenceGainJoin,
+  type SequenceGainSolution,
   type LoudnessEvidenceAssessment,
 } from "./loudness.ts";
 export type {

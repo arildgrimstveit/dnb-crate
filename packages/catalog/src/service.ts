@@ -94,7 +94,10 @@ import { analysisToTimeline } from "./planning/timeline.ts";
 import {
   LOUDNESS_PROFILE_POLICY_VERSION,
   buildJoinLoudnessProfile,
+  type ProfileSeries,
 } from "./planning/loudness-profile.ts";
+import { planSequenceGains, type GainPlanResult } from "./planning/gain-plan.ts";
+import { LEVEL_MATCH_GAIN_POLICY_VERSION } from "@dnb-crate/domain";
 import { validateSetPlan } from "./planning/validate.ts";
 import type { TrackRepository } from "./repository.ts";
 import { resolveLibraryRoots } from "./scanner.ts";
@@ -400,6 +403,91 @@ export class CatalogService {
         profile,
       })),
     };
+  }
+
+  /**
+   * L04 (19 October loudness investigation): solve the whole plan's gain
+   * chain at once — every entry's interval intersected from the -6/+3 dB
+   * bounds, the per-source peak ceiling and explicit pins (L01); every
+   * ordinary join constrained to the 2 LU budget with the 1 LU aim,
+   * using the join-local levels from the L03 profiles. With
+   * apply=true (default) a solved plan is saved with the resolved gains
+   * (derived provenance, one value across entry/contract/manifest) and
+   * revalidated; an unsatisfiable chain is reported with its blocking
+   * constraint and the plan is left untouched.
+   */
+  solvePlanSequenceGains(
+    setPlanId: string,
+    options: { apply?: boolean } = {},
+  ): GainPlanResult & { applied: boolean } {
+    const stored = this.requirePlan(setPlanId);
+    const entries = [...stored.plan.entries].sort((a, b) => a.order - b.order);
+    const seriesByTrackId = new Map<string, ProfileSeries>();
+    const truePeakByTrack = new Map<string, number | null>();
+    for (const entry of entries) {
+      const series = this.analyses.getLoudness(entry.trackId);
+      seriesByTrackId.set(entry.trackId, series);
+      truePeakByTrack.set(
+        entry.trackId,
+        series?.truePeakDb ?? this.analyses.findByTrackId(entry.trackId)?.truePeakDb ?? null,
+      );
+    }
+    const result = planSequenceGains({
+      entries: entries.map((entry) => ({
+        entryId: entry.id,
+        trackId: entry.trackId,
+        gainDb: entry.gainDb,
+        gainSource: entry.gainSource,
+        truePeakDb: truePeakByTrack.get(entry.trackId) ?? null,
+      })),
+      joins: entries.slice(0, -1).map((outgoing, index) => {
+        const incoming = entries[index + 1]!;
+        return {
+          outgoing: {
+            trackId: outgoing.trackId,
+            sourceStartMs: outgoing.sourceStartMs,
+            sourceEndMs: outgoing.sourceEndMs,
+            playbackRate: outgoing.playbackRate,
+          },
+          incoming: {
+            trackId: incoming.trackId,
+            sourceStartMs: incoming.sourceStartMs,
+            sourceEndMs: incoming.sourceEndMs,
+            playbackRate: incoming.playbackRate,
+          },
+          overlapMs: outgoing.transitionToNext?.durationMs ?? 0,
+          incomingNextOverlapMs: incoming.transitionToNext?.durationMs ?? 0,
+          barMs:
+            stored.plan.targetBpm != null && stored.plan.targetBpm > 0
+              ? (4 * 60_000) / stored.plan.targetBpm
+              : null,
+        };
+      }),
+      seriesByTrackId,
+    });
+    if (result.status !== "solved" || options.apply === false) {
+      return { ...result, applied: false };
+    }
+    const gainByEntryId = new Map(result.gains.map((gain) => [gain.entryId, gain.gainDb]));
+    const updated: SetPlanV1 = {
+      ...stored.plan,
+      entries: entries.map((entry) => {
+        const gainDb = gainByEntryId.get(entry.id);
+        if (gainDb == null || gainDb === entry.gainDb) {
+          return entry;
+        }
+        return {
+          ...entry,
+          gainDb,
+          gainSource: "derived" as const,
+          gainTrackId: entry.trackId,
+          gainPolicy: LEVEL_MATCH_GAIN_POLICY_VERSION,
+        };
+      }),
+      updatedAt: new Date().toISOString(),
+    };
+    this.setPlans.save(updated, stored.seed, stored.explanation);
+    return { ...result, applied: true };
   }
 
   getAnalysisStatus(analysisJobId?: string): { jobs: AnalysisJob[] } {

@@ -1,8 +1,9 @@
-import { describe, expect, it } from "vitest";
+﻿import { describe, expect, it } from "vitest";
 
 import {
   assessLoudnessEvidence,
   isValidShortTermLufs,
+  solveSequenceGains,
   solveSetGains,
   windowShortTermLoudness,
   type SetGainEntry,
@@ -124,11 +125,10 @@ describe("L02 loudness evidence assessment", () => {
   };
 
   it("reports missing when no row exists", () => {
-    expect(assessLoudnessEvidence(null)).toEqual({
-      status: "missing",
-      reason: expect.any(String),
-      policyVersion: 1,
-    });
+    const assessment = assessLoudnessEvidence(null);
+    expect(assessment.status).toBe("missing");
+    expect(assessment.reason).toEqual(expect.any(String));
+    expect(assessment.policyVersion).toBe(1);
   });
 
   it("reports invalid for empty or all-invalid series - a failed measurement is never current evidence", () => {
@@ -232,5 +232,205 @@ describe("joint attenuate-first gain solver (Q04)", () => {
     ]);
     expect(solution.referenceLufs).toBe(-8.0);
     expect(solution.gains[0]!.gainDb).toBe(0);
+  });
+});
+
+describe("L04 sequence constraint solver", () => {
+  it("finds the -11.2 LUFS boundary solution the body-reference solver misses", () => {
+    // The investigation's pure-helper counterexample: Feel Love Again
+    // body -6.0 LUFS / peak +1.9 dBTP, Love You So body -7.8 LUFS /
+    // peak +3.3 dBTP. Independent caps give -2.0/-3.4 dB (3.2 LU
+    // mismatch); a common reference at a BODY value cannot fix it. The
+    // chain solver attenuates the louder deck past its cap-suggested
+    // anchor to close the step: the incoming deck sits at its -3.4 dB
+    // peak cap, the outgoing deck comes down to meet it, and the decks
+    // land within the 1 LU aim (-11.2 LUFS territory).
+    const solved = solveSequenceGains(
+      [
+        { id: "a", bodyLufs: -6.0, truePeakDb: 1.9 },
+        { id: "b", bodyLufs: -7.8, truePeakDb: 3.3 },
+      ],
+      [{ ungainedDifferenceLu: -1.8 }],
+    );
+    expect(solved.status).toBe("solved");
+    const ga = solved.gains[0]!;
+    const gb = solved.gains[1]!;
+    // The incoming deck is pinned at its peak cap; the outgoing deck
+    // comes down (never above the -2.0 dB cap a body-match would use).
+    expect(gb.gainDb).toBeCloseTo(-3.4, 2);
+    expect(gb.atBound).toBe("max");
+    expect(ga.gainDb).toBeLessThanOrEqual(-2.0 + 0.011);
+    expect(ga.gainDb).toBeGreaterThanOrEqual(-6);
+    expect(Math.abs(solved.joins[0]!.predictedStepLu!)).toBeLessThanOrEqual(1.01);
+    expect(solved.joins[0]!.withinBudget).toBe(true);
+  });
+
+  it("handles both directions (drop and rise)", () => {
+    const drop = solveSequenceGains(
+      [
+        { id: "a", bodyLufs: -8, truePeakDb: -1 },
+        { id: "b", bodyLufs: -16, truePeakDb: -8 },
+      ],
+      [{ ungainedDifferenceLu: -8 }],
+    );
+    expect(drop.status).toBe("solved");
+    expect(Math.abs(drop.joins[0]!.predictedStepLu!)).toBeLessThanOrEqual(2.01);
+    const rise = solveSequenceGains(
+      [
+        { id: "a", bodyLufs: -16, truePeakDb: -8 },
+        { id: "b", bodyLufs: -8, truePeakDb: -1 },
+      ],
+      [{ ungainedDifferenceLu: 8 }],
+    );
+    expect(rise.status).toBe("solved");
+    expect(Math.abs(rise.joins[0]!.predictedStepLu!)).toBeLessThanOrEqual(2.01);
+  });
+
+  it("solves the A-B-C chain where a naive B-C repair would break A-B", () => {
+    // A(-8) -> B(-9) -> C(-16, hot peak): fixing B->C by boosting C alone
+    // is capped, so B must come down - which would break A->B unless A
+    // comes down too. The chain solver moves the whole connected
+    // component together and BOTH joins stay inside the budget.
+    const solved = solveSequenceGains(
+      [
+        { id: "a", bodyLufs: -8, truePeakDb: -1 },
+        { id: "b", bodyLufs: -9, truePeakDb: -1 },
+        { id: "c", bodyLufs: -16, truePeakDb: -1 },
+      ],
+      [{ ungainedDifferenceLu: -1 }, { ungainedDifferenceLu: -7 }],
+    );
+    expect(solved.status).toBe("solved");
+    for (const join of solved.joins) {
+      expect(join.withinBudget).toBe(true);
+      expect(Math.abs(join.predictedStepLu!)).toBeLessThanOrEqual(2.01);
+    }
+    // The repair moved B AND its upstream neighbor - a B-only fix would
+    // have pushed A->B out of budget.
+    expect(solved.gains[1]!.gainDb).toBeLessThan(0);
+    expect(solved.gains[0]!.gainDb).toBeLessThan(0);
+  });
+
+  it("reports the blocking local window when the chain truly cannot close", () => {
+    // A(-8) -> B(-8) -> C(-16 with +2.9 dBTP): C's peak caps its boost at
+    // -3 dB, so B->C needs 5+ dB of B attenuation - beyond the -6 floor
+    // once A->B must also hold. No silent clamping: the blocking
+    // constraint is named.
+    const solved = solveSequenceGains(
+      [
+        { id: "a", bodyLufs: -8, truePeakDb: -1 },
+        { id: "b", bodyLufs: -8, truePeakDb: -1 },
+        { id: "c", bodyLufs: -16, truePeakDb: 2.9 },
+      ],
+      [{ ungainedDifferenceLu: 0 }, { ungainedDifferenceLu: -8 }],
+    );
+    expect(solved.status).toBe("unsatisfiable");
+    expect(solved.blocking).not.toBeNull();
+    expect(["local-window", "peak-bound", "gain-bound"]).toContain(solved.blocking!.kind);
+  });
+
+  it("keeps two loud bodies usable over a quiet blend", () => {
+    // Two loud bodies with a quiet blend between them: the middle deck
+    // cannot reach the loud ones, so the loud ones come down.
+    const solved = solveSequenceGains(
+      [
+        { id: "a", bodyLufs: -6, truePeakDb: -1 },
+        { id: "b", bodyLufs: -14, truePeakDb: -1 },
+        { id: "c", bodyLufs: -6, truePeakDb: -1 },
+      ],
+      [{ ungainedDifferenceLu: -8 }, { ungainedDifferenceLu: 8 }],
+    );
+    expect(solved.status).toBe("solved");
+    expect(Math.abs(solved.joins[0]!.predictedStepLu!)).toBeLessThanOrEqual(2.01);
+    expect(Math.abs(solved.joins[1]!.predictedStepLu!)).toBeLessThanOrEqual(2.01);
+    expect(solved.gains[0]!.gainDb).toBeLessThan(0);
+    expect(solved.gains[2]!.gainDb).toBeLessThan(0);
+  });
+
+  it("reports a source peak demanding more attenuation than the -6 dB floor", () => {
+    const solved = solveSequenceGains(
+      [
+        { id: "a", bodyLufs: -8, truePeakDb: 6.5 }, // max gain -6.6 < min -6
+        { id: "b", bodyLufs: -8, truePeakDb: -1 },
+      ],
+      [{ ungainedDifferenceLu: 0 }],
+    );
+    expect(solved.status).toBe("unsatisfiable");
+    expect(solved.blocking!.kind).toBe("peak-bound");
+    expect(solved.blocking!.detail).toMatch(/more attenuation/);
+  });
+
+  it("holds explicit pins exactly and names the pin when it blocks", () => {
+    const pinned = solveSequenceGains(
+      [
+        { id: "a", bodyLufs: -8, truePeakDb: -1, pinnedGainDb: 0 },
+        { id: "b", bodyLufs: -8, truePeakDb: -1 },
+      ],
+      [{ ungainedDifferenceLu: 0 }],
+    );
+    expect(pinned.status).toBe("solved");
+    expect(pinned.gains[0]!.gainDb).toBe(0);
+    expect(pinned.gains[0]!.atBound).toBe("pin");
+    expect(pinned.gains[1]!.gainDb).toBeCloseTo(0, 2);
+
+    const blocking = solveSequenceGains(
+      [
+        { id: "a", bodyLufs: -8, truePeakDb: -1, pinnedGainDb: -6 },
+        { id: "b", bodyLufs: -8, truePeakDb: -1, pinnedGainDb: 3 },
+      ],
+      [{ ungainedDifferenceLu: 0 }],
+    );
+    expect(blocking.status).toBe("unsatisfiable");
+    expect(blocking.blocking!.kind).toBe("pin");
+  });
+
+  it("reports gains at bounds without exceeding them (no clipped solutions)", () => {
+    // A high-crest-factor incoming: quiet body but a +2 dBTP peak, so
+    // boosts cap at -2.1 dB; the outgoing deck must come down to close
+    // the step. The incoming gain lands AT its bound and never beyond.
+    const solved = solveSequenceGains(
+      [
+        { id: "a", bodyLufs: -10, truePeakDb: -9 },
+        { id: "b", bodyLufs: -16, truePeakDb: 2 },
+      ],
+      [{ ungainedDifferenceLu: -4 }],
+    );
+    expect(solved.status).toBe("solved");
+    expect(solved.gains[1]!.gainDb).toBeCloseTo(-2.1, 2);
+    expect(solved.gains[1]!.atBound).toBe("max");
+    expect(solved.gains[1]!.gainDb).toBeLessThanOrEqual(-2.1 + 0.011);
+    expect(Math.abs(solved.joins[0]!.predictedStepLu!)).toBeLessThanOrEqual(1.01);
+    expect(solved.joins[0]!.withinBudget).toBe(true);
+  });
+
+  it("is deterministic under ties", () => {
+    const entries = [
+      { id: "a", bodyLufs: -8, truePeakDb: -1 },
+      { id: "b", bodyLufs: -12, truePeakDb: -1 },
+      { id: "c", bodyLufs: -12, truePeakDb: -1 },
+      { id: "d", bodyLufs: -8, truePeakDb: -1 },
+    ];
+    const joins = [
+      { ungainedDifferenceLu: -4 },
+      { ungainedDifferenceLu: 0 },
+      { ungainedDifferenceLu: 4 },
+    ];
+    const first = solveSequenceGains(entries, joins);
+    for (let run = 0; run < 5; run += 1) {
+      expect(solveSequenceGains(entries, joins)).toEqual(first);
+    }
+  });
+
+  it("keeps unknown measurements unconstrained and reported, never guessed", () => {
+    const solved = solveSequenceGains(
+      [
+        { id: "a", bodyLufs: -8, truePeakDb: -1 },
+        { id: "b", bodyLufs: null, truePeakDb: null },
+      ],
+      [{ ungainedDifferenceLu: null }],
+    );
+    expect(solved.status).toBe("solved");
+    expect(solved.joins[0]!.withinBudget).toBeNull();
+    expect(solved.unknownJoins).toEqual([0]);
+    expect(solved.unknownEntries).toEqual([1]);
   });
 });

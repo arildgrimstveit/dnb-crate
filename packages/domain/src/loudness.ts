@@ -1,4 +1,8 @@
-import { LEVEL_MATCH_GAIN_MAX_DB, LEVEL_MATCH_GAIN_MIN_DB } from "./constants.ts";
+import {
+  LEVEL_MATCH_GAIN_MAX_DB,
+  LEVEL_MATCH_GAIN_MIN_DB,
+  LEVEL_MATCH_GAIN_POLICY_VERSION,
+} from "./constants.ts";
 import type { TimeIndexedLoudness } from "./analysis-contracts.ts";
 
 /**
@@ -285,5 +289,394 @@ export function solveSetGains(
     referenceLufs: chosen.referenceLufs,
     gains: chosen.gains,
     totalBoostDb: chosen.totalBoostDb,
+  };
+}
+
+/**
+ * L04 (19 October loudness investigation): sequence constraint solver.
+ * solveSetGains above picks ONE common body reference from the original
+ * body values and clamps each entry independently — on the incident pair
+ * it missed the feasible -11.2 LUFS reference because -11.2 is a
+ * headroom BOUNDARY, not an original body value. The sequence solver
+ * instead models the chain directly:
+ *
+ * - each entry's gain interval [L_i + minGain_i, L_i + maxGain_i],
+ *   intersected from the -6/+3 dB bounds, the per-source peak ceiling
+ *   and any explicit pin;
+ * - each ordinary join's ungained local difference d_i constrains the
+ *   GAIN DIFFERENCE:  -budget - d_i <= g_(i+1) - g_i <= budget - d_i
+ *   (a middle entry participates in BOTH neighboring joins);
+ * - feasibility propagates along the whole chain, and the deterministic
+ *   selection prefers (1) satisfying every hard constraint, (2) least
+ *   boost and peak risk, (3) smallest changes from the body-match
+ *   anchors.
+ *
+ * Infeasibility is an explainable result, never a clamped guess: the
+ * blocking pin, peak bound, gain bound or local window is named.
+ */
+
+/** The boost ceiling from the historical level-match headroom policy. */
+const SEQUENCE_BOOST_PEAK_CEILING_DB = BOOST_PEAK_CEILING_DB;
+
+export type SequenceGainEntry = {
+  id: string;
+  /** Body reference level (LUFS) used for anchors; null = unknown. */
+  bodyLufs: number | null;
+  /** Whole-source true peak (dBFS); bounds boosts so the peaked source
+   * cannot be pushed past the ceiling. */
+  truePeakDb: number | null;
+  /** An explicit user pin: the interval collapses to this value. */
+  pinnedGainDb?: number | null;
+};
+
+export type SequenceGainJoin = {
+  /** Ungained local difference at the join: incoming local level minus
+   * outgoing local level (the step that would play at zero gains).
+   * Null = unknown local evidence: the constraint cannot be asserted. */
+  ungainedDifferenceLu: number | null;
+};
+
+export type SequenceGainSolution = {
+  status: "solved" | "unsatisfiable";
+  policyVersion: number;
+  gains: Array<{ id: string; gainDb: number; atBound: "none" | "min" | "max" | "pin" }>;
+  joins: Array<{
+    index: number;
+    ungainedDifferenceLu: number | null;
+    predictedStepLu: number | null;
+    withinBudget: boolean | null;
+  }>;
+  /** Set when unsatisfiable: the exact blocking constraint. */
+  blocking: {
+    kind: "pin" | "peak-bound" | "gain-bound" | "local-window";
+    entryIndex: number;
+    joinIndex: number | null;
+    detail: string;
+  } | null;
+  /** Entries whose evidence was unknown (constraints not asserted). */
+  unknownEntries: number[];
+  unknownJoins: number[];
+};
+
+export function solveSequenceGains(
+  entries: SequenceGainEntry[],
+  joins: SequenceGainJoin[],
+  limits: {
+    minGainDb?: number;
+    maxGainDb?: number;
+    /** Per-join absolute step budget (LU). Default 2 (L00 policy). */
+    budgetLu?: number;
+    /** Soft per-join step target (LU). Default 1 — the product aim the
+     * selection pulls toward where the bounds allow. */
+    aimLu?: number;
+    /** Internal safety margin so rounded output still meets the budget. */
+    roundingMarginDb?: number;
+  } = {},
+): SequenceGainSolution {
+  const minGainDb = limits.minGainDb ?? LEVEL_MATCH_GAIN_MIN_DB;
+  const maxGainDb = limits.maxGainDb ?? LEVEL_MATCH_GAIN_MAX_DB;
+  const budgetLu = limits.budgetLu ?? 2;
+  const aimLu = limits.aimLu ?? 1;
+  // The margin TIGHTENS the working budget so the rounded (2-decimal)
+  // output still meets the declared budget — rounding must never move a
+  // safe solution over a bound.
+  const margin = limits.roundingMarginDb ?? 0.05;
+  const workingBudget = Math.max(0.01, budgetLu - margin);
+  const policyVersion = LEVEL_MATCH_GAIN_POLICY_VERSION;
+  const n = entries.length;
+  const unknownEntries: number[] = [];
+  const unknownJoins: number[] = [];
+
+  // Per-entry feasible intervals.
+  const lo = new Array<number>(n);
+  const hi = new Array<number>(n);
+  const atBoundBase = new Array<"none" | "min" | "max" | "pin">(n).fill("none");
+  for (let i = 0; i < n; i += 1) {
+    const entry = entries[i]!;
+    if (entry.pinnedGainDb != null && Number.isFinite(entry.pinnedGainDb)) {
+      lo[i] = entry.pinnedGainDb;
+      hi[i] = entry.pinnedGainDb;
+      atBoundBase[i] = "pin";
+      continue;
+    }
+    let entryMax = maxGainDb;
+    if (entry.truePeakDb != null && Number.isFinite(entry.truePeakDb)) {
+      entryMax = Math.min(entryMax, SEQUENCE_BOOST_PEAK_CEILING_DB - entry.truePeakDb);
+    }
+    lo[i] = minGainDb;
+    hi[i] = entryMax;
+    if (minGainDb > entryMax + 1e-9) {
+      // An empty interval BEFORE any join constraint: the entry's own
+      // bounds conflict (a pin outside the feasible range, or a source
+      // peak demanding more attenuation than the -6 dB floor allows).
+      return {
+        status: "unsatisfiable",
+        policyVersion,
+        gains: [],
+        joins: [],
+        blocking: {
+          kind: entry.pinnedGainDb != null ? "pin" : "peak-bound",
+          entryIndex: i,
+          joinIndex: null,
+          detail:
+            entry.pinnedGainDb != null
+              ? `pinned gain ${entry.pinnedGainDb} dB lies outside the feasible interval [${minGainDb.toFixed(2)}, ${entryMax.toFixed(2)}]`
+              : `source true peak ${entry.truePeakDb} dBTP demands more attenuation than the ${minGainDb} dB floor`,
+        },
+        unknownEntries,
+        unknownJoins,
+      };
+    }
+  }
+
+  // Join constraints as difference bounds on gain pairs.
+  const cLo = new Array<number | null>(Math.max(0, n - 1)).fill(null);
+  const cHi = new Array<number | null>(Math.max(0, n - 1)).fill(null);
+  for (let i = 0; i + 1 < n; i += 1) {
+    const d = joins[i]?.ungainedDifferenceLu;
+    if (d == null || !Number.isFinite(d)) {
+      unknownJoins.push(i);
+      continue;
+    }
+    cLo[i] = -workingBudget - d;
+    cHi[i] = workingBudget - d;
+  }
+  // Entries with no body level cannot be anchored, but their bounds and
+  // joins still participate.
+  for (let i = 0; i < n; i += 1) {
+    if (entries[i]!.bodyLufs == null) {
+      unknownEntries.push(i);
+    }
+  }
+
+  // Feasibility propagation: forward and backward passes to a fixed
+  // point (bounded — each pass either tightens or terminates).
+  const blockerFor = (i: number, joinIndex: number | null): SequenceGainSolution["blocking"] => {
+    const pinned = atBoundBase[i] === "pin";
+    const entry = entries[i]!;
+    const entryHi = hi[i] ?? 0;
+    const entryLo = lo[i] ?? 0;
+    const peakLimited =
+      !pinned &&
+      entry.truePeakDb != null &&
+      entryHi <= SEQUENCE_BOOST_PEAK_CEILING_DB - entry.truePeakDb + 1e-9;
+    return {
+      kind: pinned
+        ? "pin"
+        : peakLimited
+          ? "peak-bound"
+          : joinIndex != null
+            ? "local-window"
+            : "gain-bound",
+      entryIndex: i,
+      joinIndex,
+      detail:
+        joinIndex != null
+          ? `join ${joinIndex} constraint empties entry ${i}'s gain interval [${entryLo.toFixed(2)}, ${entryHi.toFixed(2)}]`
+          : `entry ${i}'s gain interval is empty [${entryLo.toFixed(2)}, ${entryHi.toFixed(2)}]`,
+    };
+  };
+  for (let pass = 0; pass <= n + 2; pass += 1) {
+    let changed = false;
+    for (let i = 0; i + 1 < n; i += 1) {
+      if (cLo[i] == null || cHi[i] == null) {
+        continue;
+      }
+      const nloNext = lo[i]! + cLo[i]!;
+      const nhiNext = hi[i]! + cHi[i]!;
+      if (nloNext > lo[i + 1]!) {
+        lo[i + 1] = nloNext;
+        changed = true;
+      }
+      if (nhiNext < hi[i + 1]!) {
+        hi[i + 1] = nhiNext;
+        changed = true;
+      }
+      const nloPrev = lo[i + 1]! - cHi[i]!;
+      const nhiPrev = hi[i + 1]! - cLo[i]!;
+      if (nloPrev > lo[i]!) {
+        lo[i] = nloPrev;
+        changed = true;
+      }
+      if (nhiPrev < hi[i]!) {
+        hi[i] = nhiPrev;
+        changed = true;
+      }
+      if (lo[i]! > hi[i]! + 1e-9) {
+        return {
+          status: "unsatisfiable",
+          policyVersion,
+          gains: [],
+          joins: [],
+          blocking: blockerFor(i, i),
+          unknownEntries,
+          unknownJoins,
+        };
+      }
+      if (lo[i + 1]! > hi[i + 1]! + 1e-9) {
+        return {
+          status: "unsatisfiable",
+          policyVersion,
+          gains: [],
+          joins: [],
+          blocking: blockerFor(i + 1, i),
+          unknownEntries,
+          unknownJoins,
+        };
+      }
+    }
+    if (!changed) {
+      break;
+    }
+  }
+
+  // Deterministic selection: start from the body-match anchors (median
+  // reference over known bodies), clamped to the feasible intervals.
+  // Two repair phases, each moving the LATER entry of a violating join
+  // first (deterministic order):
+  //   1. the AIM phase pulls every join step toward the 1 LU product
+  //      target where the bounds allow (bounded movement, never outside
+  //      the feasible intervals);
+  //   2. the BUDGET phase re-asserts the 2 LU hard constraints, so any
+  //      aim movement that strained a NEIGHBORING join is repaired
+  //      before the final check.
+  const knownBodies = entries
+    .map((entry) => entry.bodyLufs)
+    .filter((value): value is number => value != null && Number.isFinite(value))
+    .sort((a, b) => a - b);
+  const reference =
+    knownBodies.length === 0
+      ? null
+      : knownBodies.length % 2 === 1
+        ? knownBodies[(knownBodies.length - 1) / 2]!
+        : (knownBodies[knownBodies.length / 2 - 1]! + knownBodies[knownBodies.length / 2]!) / 2;
+  const g = new Array<number>(n);
+  for (let i = 0; i < n; i += 1) {
+    const anchor =
+      reference != null && entries[i]!.bodyLufs != null
+        ? reference - entries[i]!.bodyLufs!
+        : (lo[i]! + hi[i]!) / 2;
+    g[i] = Math.min(hi[i]!, Math.max(lo[i]!, anchor));
+  }
+  const EPS = 1e-9;
+  const repairTowards = (budget: number) => {
+    for (let pass = 0; pass <= 4 * n + 8; pass += 1) {
+      let repaired = false;
+      for (let i = 0; i + 1 < n; i += 1) {
+        if (cLo[i] == null || cHi[i] == null) {
+          continue;
+        }
+        const d = joins[i]!.ungainedDifferenceLu!;
+        const targetLo = -budget - d;
+        const targetHi = budget - d;
+        const delta = g[i + 1]! - g[i]!;
+        if (delta > targetHi + EPS) {
+          // Rise across the join too large: raise g_i or lower g_(i+1).
+          const excess = delta - targetHi;
+          const roomNext = g[i + 1]! - lo[i + 1]!;
+          const moveNext = Math.min(excess, roomNext);
+          g[i + 1]! -= moveNext;
+          const rest = excess - moveNext;
+          if (rest > EPS) {
+            g[i] = Math.min(hi[i]!, g[i]! + rest);
+          }
+          repaired = true;
+        } else if (delta < targetLo + EPS) {
+          // Drop across the join too large: lower g_i or raise g_(i+1).
+          const deficit = targetLo - delta;
+          const roomNext = hi[i + 1]! - g[i + 1]!;
+          const moveNext = Math.min(deficit, roomNext);
+          g[i + 1]! += moveNext;
+          const rest = deficit - moveNext;
+          if (rest > EPS) {
+            g[i] = Math.max(lo[i]!, g[i]! - rest);
+          }
+          repaired = true;
+        }
+      }
+      if (!repaired) {
+        break;
+      }
+    }
+  };
+  repairTowards(aimLu);
+  repairTowards(workingBudget);
+
+  // Final rounding: never round a gain ABOVE a max bound (a safe
+  // solution must not cross a peak cap), then verify every constraint
+  // against the FULL budget with tolerance.
+  const rounded = g.map((value, i) => {
+    const r = Number(value.toFixed(2));
+    if (r > hi[i]! + 1e-9) {
+      return Number((Math.floor(hi[i]! * 100) / 100).toFixed(2));
+    }
+    if (r < lo[i]! - 1e-9) {
+      return Number((Math.ceil(lo[i]! * 100) / 100).toFixed(2));
+    }
+    return r;
+  });
+  const joinOutcomes: SequenceGainSolution["joins"] = [];
+  let allWithin: boolean | null = true;
+  for (let i = 0; i + 1 < n; i += 1) {
+    const d = joins[i]?.ungainedDifferenceLu;
+    if (d == null || !Number.isFinite(d)) {
+      joinOutcomes.push({
+        index: i,
+        ungainedDifferenceLu: null,
+        predictedStepLu: null,
+        withinBudget: null,
+      });
+      continue;
+    }
+    const step = Number((d + (rounded[i + 1]! - rounded[i]!)).toFixed(2));
+    const within = Math.abs(step) <= budgetLu + 0.011;
+    if (!within) {
+      allWithin = false;
+    }
+    joinOutcomes.push({
+      index: i,
+      ungainedDifferenceLu: d,
+      predictedStepLu: step,
+      withinBudget: within,
+    });
+  }
+  if (allWithin === false) {
+    // The repair loop exhausted the intervals without satisfying every
+    // join: report the first violating join as the blocker.
+    const violating = joinOutcomes.find((join) => join.withinBudget === false)!;
+    return {
+      status: "unsatisfiable",
+      policyVersion,
+      gains: [],
+      joins: joinOutcomes,
+      blocking: {
+        kind: "local-window",
+        entryIndex: violating.index + 1,
+        joinIndex: violating.index,
+        detail: `join ${violating.index} cannot meet the ${budgetLu} LU budget within the gain bounds: predicted step ${violating.predictedStepLu} LU`,
+      },
+      unknownEntries,
+      unknownJoins,
+    };
+  }
+  return {
+    status: "solved",
+    policyVersion,
+    gains: rounded.map((gainDb, i) => ({
+      id: entries[i]!.id,
+      gainDb,
+      atBound:
+        atBoundBase[i] === "pin"
+          ? "pin"
+          : Math.abs(gainDb - lo[i]!) <= 0.011
+            ? "min"
+            : Math.abs(gainDb - hi[i]!) <= 0.011
+              ? "max"
+              : "none",
+    })),
+    joins: joinOutcomes,
+    blocking: null,
+    unknownEntries,
+    unknownJoins,
   };
 }
