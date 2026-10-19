@@ -47,4 +47,25 @@ export const mixWorkflowDataSchema = z.object({
       durationMs: z.number(),
     })
     .nullable(),
+  loudnessRepairs: z
+    .array(
+      z.object({
+        at: z.string(),
+        measurementPolicy: z.string(),
+        planRevision: z.string(),
+        failingJoinOrders: z.array(z.number().int()),
+        proposedGains: z.array(z.object({ entryId: z.string(), gainDb: z.number() })),
+        renderJobId: z.string().nullable(),
+        outcome: z.string(),
+        blocking: z
+          .object({
+            kind: z.string(),
+            entryIndex: z.number().int(),
+            joinIndex: z.number().int().nullable(),
+            detail: z.string(),
+          })
+          .nullable(),
+      }),
+    )
+    .optional(),
 });

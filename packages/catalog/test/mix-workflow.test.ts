@@ -1,10 +1,12 @@
-import { mkdtemp, mkdir, rm, writeFile } from "node:fs/promises";
+﻿import { mkdtemp, mkdir, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import type { AppConfig } from "@dnb-crate/domain";
+import type { AppConfig, SetPlanV1 } from "@dnb-crate/domain";
 import { LOUDNESS_MEASUREMENT_POLICY_ID } from "@dnb-crate/domain";
 import { createCatalogRuntime, writeSineWav } from "../src/index.ts";
+import type { RenderCheckResult, RenderCheckJoin } from "../src/render/coordinator.ts";
+import type { GainPlanResult } from "../src/planning/gain-plan.ts";
 
 const cleanup: Array<() => Promise<void>> = [];
 afterEach(async () => {
@@ -455,5 +457,356 @@ describe("durable mix workflows", () => {
     expect(reopened.service.getSetPlan(plan.id)).toEqual(plan);
     expect(reopened.analyses.getBeatAnchorMs(track.id)).toBe(100);
     expect(reopened.analyses.getStage(track.id, "key")).toBeNull();
+  });
+
+  describe("L06 bounded loudness repair (19 October incident)", () => {
+    function loudnessFailingJoin(order: number): RenderCheckJoin {
+      return {
+        order,
+        outgoingTitle: "Feel Love Again",
+        incomingTitle: "Love You So",
+        template: "equal_power_crossfade",
+        barCount: null,
+        phraseShape: null,
+        exitKind: null,
+        mixOutMs: null,
+        mixInMs: null,
+        incomingDropMs: null,
+        outgoingLufs: -14.2,
+        incomingLufs: -14.2,
+        outgoingGainDb: 0,
+        incomingGainDb: -5,
+        camelotDistance: null,
+        residualMs: null,
+        storedGridResidualMs: null,
+        residualKind: "stored-grid-consistency",
+        evidenceSource: "missing",
+        audioStatus: "unmeasured",
+        audioUnmeasuredReason: null,
+        audioFindings: [],
+        sourceDeckProbe: null,
+        plannedLevelStepLu: -5,
+        levelStepLu: -6.5,
+        levelStepStatus: "fail",
+        levelStepReason:
+          "measured level step -6.50 LU is a severe loudness discontinuity (above 3 LU)",
+        levelCheckDetail: null,
+        lowOverlapSec: null,
+        outgoingRate: 1,
+        incomingRate: 1,
+        downbeatOffsetMs: null,
+        alignmentPeriodMs: null,
+        alignmentMode: null,
+        onsetLockBeats: null,
+        windowInSilence: false,
+        overlapAtMs: 29_000,
+      };
+    }
+
+    function checkResult(
+      renderJobId: string,
+      options: { ok: boolean; joins: RenderCheckJoin[] },
+    ): RenderCheckResult {
+      return {
+        renderJobId,
+        outputPath: "renders/master.flac",
+        durationMs: 180_000,
+        plannedDurationMs: 180_000,
+        durationErrorMs: 0,
+        durationStatus: "pass",
+        interiorSilence: [],
+        joins: options.joins,
+        failures: options.ok ? [] : ["join 0 severe loudness discontinuity"],
+        warnings: [],
+        measurementPolicy: LOUDNESS_MEASUREMENT_POLICY_ID,
+        levelCheck: {
+          policy: LOUDNESS_MEASUREMENT_POLICY_ID,
+          aimLu: 1,
+          verifyBudgetLu: 2,
+          severeLu: 3,
+          blockedJoinOrders: options.ok ? [] : [0],
+        },
+        verification: {
+          source: "measured",
+          outputChecksumSha256: `${"0".repeat(64)}`,
+          policy: LOUDNESS_MEASUREMENT_POLICY_ID,
+          checkedAt: new Date().toISOString(),
+        },
+        ok: options.ok,
+        audioVerification: {
+          mode: "fast",
+          scope: "source-decks",
+          probedJoins: [],
+          attemptedJoins: [],
+          measuredJoins: [],
+        },
+      };
+    }
+
+    async function checkStageFixture(token: string) {
+      const { runtime, library } = await fixture(false);
+      // Real sources and a hand-built renderable plan: repair
+      // re-renders run through the REAL pipeline (fake probe reports
+      // 15 s files, so windows stay within it — same shape as the
+      // render fixtures).
+      await writeSineWav(path.join(library, "alpha.wav"), {
+        title: "Alpha",
+        artist: "A",
+        durationMs: 8000,
+      });
+      await writeSineWav(path.join(library, "bravo.wav"), {
+        title: "Bravo",
+        artist: "B",
+        durationMs: 8000,
+      });
+      await runtime.service.scanLibrary();
+      const tracks = runtime.service.searchTracks({ limit: 50 }).tracks;
+      // Analysis first: repair re-renders go through the REAL render
+      // pipeline, which validates readiness against stored evidence.
+      const analysisStart = runtime.service.startTrackAnalysis({
+        trackIds: tracks.map((track) => track.id),
+      });
+      await runtime.service.waitForAnalysisJob(analysisStart.job.id, 60_000);
+      const plan: SetPlanV1 = {
+        schemaVersion: 1,
+        id: crypto.randomUUID(),
+        name: "Repair fixture mix",
+        targetDurationMs: 15_000,
+        targetBpm: 174,
+        requestedArc: [
+          { atFraction: 0, targetEnergy: 3 },
+          { atFraction: 1, targetEnergy: 6 },
+        ],
+        entries: [
+          {
+            id: crypto.randomUUID(),
+            trackId: tracks[0]!.id,
+            order: 0,
+            sourceStartMs: 0,
+            sourceEndMs: 8000,
+            timelineStartMs: 0,
+            playbackRate: 1,
+            gainDb: 0,
+            transitionToNext: {
+              id: crypto.randomUUID(),
+              type: "crossfade",
+              durationMs: 1000,
+              outgoingCuePointId: null,
+              incomingCuePointId: null,
+              parameters: { purpose: "repair-fixture" },
+            },
+          },
+          {
+            id: crypto.randomUUID(),
+            trackId: tracks[1]!.id,
+            order: 1,
+            sourceStartMs: 0,
+            sourceEndMs: 8000,
+            timelineStartMs: 7000,
+            playbackRate: 1,
+            gainDb: 0,
+            transitionToNext: null,
+          },
+        ],
+        createdAt: new Date().toISOString(),
+        updatedAt: new Date().toISOString(),
+      };
+      runtime.setPlans.save(plan, 1, {
+        seed: 1,
+        selected: [],
+        rejected: [],
+        harmonicCoverage: { knownJoins: 0, totalJoins: 0 },
+      });
+      const row = runtime.workflows.start({ brief, requestToken: token });
+      row.stage = "check";
+      row.candidates = {};
+      row.planId = plan.id;
+      row.renderJobId = crypto.randomUUID();
+      row.renderJobIds = [row.renderJobId];
+      row.completedStages = ["preflight", "scan", "analysis", "plan", "validate", "render"];
+      runtime.workflows.repository.save(row);
+      const base = runtime.renderJobs.insertQueued({
+        id: row.renderJobId,
+        kind: "full",
+        setPlanId: plan.id,
+      });
+      vi.spyOn(runtime.service, "getRenderStatus").mockReturnValue({
+        ...base,
+        status: "succeeded",
+        outputRootRelativePath: "renders/master.flac",
+        listenRootRelativePath: "renders/listen.flac",
+      });
+      vi.spyOn(runtime.workflows.preflight, "verifyOutput").mockResolvedValue(true);
+      return { runtime, row, plan };
+    }
+
+    it("repairs a gain-repairable loudness failure with one bounded re-render", async () => {
+      const { runtime, row, plan } = await checkStageFixture("loud-repair");
+      let checkCalls = 0;
+      vi.spyOn(runtime.service, "checkRender").mockImplementation((id) => {
+        checkCalls += 1;
+        return Promise.resolve(
+          checkCalls === 1
+            ? checkResult(id, { ok: false, joins: [loudnessFailingJoin(0)] })
+            : checkResult(id, { ok: true, joins: [] }),
+        );
+      });
+      const solve = vi.spyOn(runtime.service, "solvePlanSequenceGains").mockImplementation(
+        (_setPlanId: string, options?: { apply?: boolean }) =>
+          ({
+            status: "solved",
+            policyVersion: 1,
+            gains: [{ entryId: plan.entries[0]!.id, gainDb: -3.2, atBound: "max" }],
+            joins: [
+              {
+                index: 0,
+                ungainedDifferenceLu: -3.3,
+                predictedStepLu: -1,
+                withinBudget: true,
+                profileSufficientEvidence: true,
+              },
+            ],
+            profiles: [],
+            blocking: null,
+            unknownJoins: [],
+            applied: options?.apply === true,
+          }) satisfies GainPlanResult & { applied: boolean },
+      );
+      runtime.workflows.canRun = () => true;
+      runtime.workflows.kick();
+      // One real repair render runs through the pipeline: allow time.
+      await expect
+        .poll(() => runtime.workflows.get(row.id).status, { timeout: 60_000 })
+        .toBe("succeeded");
+      const done = runtime.workflows.get(row.id);
+      expect(done.result?.verified).toBe(true);
+      // The repair is recorded and bounded: one attempt, two renders.
+      expect(done.loudnessRepairs).toHaveLength(1);
+      expect(done.loudnessRepairs![0]!.outcome).toBe("gain-adjusted-re-render");
+      expect(done.loudnessRepairs![0]!.failingJoinOrders).toEqual([0]);
+      expect(done.loudnessRepairs![0]!.proposedGains).toEqual([
+        { entryId: plan.entries[0]!.id, gainDb: -3.2 },
+      ]);
+      expect(done.renderJobIds).toHaveLength(2);
+      expect(checkCalls).toBe(2);
+      expect(solve).toHaveBeenCalledTimes(2);
+      expect(done.issues.some((issue) => issue.code === "LOUDNESS_REPAIR_APPLIED")).toBe(true);
+      expect(done.completedStages).toContain("check");
+    });
+
+    it("fails actionably when the pinned chain is infeasible", async () => {
+      const { runtime, row } = await checkStageFixture("loud-pin");
+      vi.spyOn(runtime.service, "checkRender").mockImplementation((id) =>
+        Promise.resolve(checkResult(id, { ok: false, joins: [loudnessFailingJoin(0)] })),
+      );
+      vi.spyOn(runtime.service, "solvePlanSequenceGains").mockImplementation(
+        () =>
+          ({
+            status: "unsatisfiable",
+            policyVersion: 1,
+            gains: [],
+            joins: [],
+            profiles: [],
+            blocking: {
+              kind: "pin",
+              entryIndex: 1,
+              joinIndex: 0,
+              detail: "pinned gain -5.0 dB lies outside the feasible interval",
+            },
+            unknownJoins: [],
+            applied: false,
+          }) satisfies GainPlanResult & { applied: boolean },
+      );
+      runtime.workflows.canRun = () => true;
+      runtime.workflows.kick();
+      await expect.poll(() => runtime.workflows.get(row.id).status).toBe("failed");
+      const done = runtime.workflows.get(row.id);
+      expect(done.loudnessRepairs![0]!.outcome).toBe("unsatisfiable");
+      expect(done.renderJobIds).toHaveLength(1);
+      const blocked = done.issues.find((issue) => issue.code === "LOUDNESS_REPAIR_BLOCKED");
+      expect(blocked).toBeDefined();
+      expect(blocked!.message).toMatch(/pinned gain -5\.0 dB/);
+      expect(blocked!.nextAction).toMatch(/plan:update/);
+    });
+
+    it("never re-renders when the solved gains equal the current gains", async () => {
+      const { runtime, row, plan } = await checkStageFixture("loud-nochange");
+      vi.spyOn(runtime.service, "checkRender").mockImplementation((id) =>
+        Promise.resolve(checkResult(id, { ok: false, joins: [loudnessFailingJoin(0)] })),
+      );
+      vi.spyOn(runtime.service, "solvePlanSequenceGains").mockImplementation(
+        (_setPlanId: string, options?: { apply?: boolean }) =>
+          ({
+            status: "solved",
+            policyVersion: 1,
+            gains: plan.entries.map((entry) => ({
+              entryId: entry.id,
+              gainDb: entry.gainDb,
+              atBound: "none",
+            })),
+            joins: [],
+            profiles: [],
+            blocking: null,
+            unknownJoins: [],
+            applied: options?.apply === true,
+          }) satisfies GainPlanResult & { applied: boolean },
+      );
+      runtime.workflows.canRun = () => true;
+      runtime.workflows.kick();
+      await expect.poll(() => runtime.workflows.get(row.id).status).toBe("failed");
+      const done = runtime.workflows.get(row.id);
+      expect(done.loudnessRepairs![0]!.outcome).toBe("no-gain-change");
+      expect(done.renderJobIds).toHaveLength(1);
+      expect(done.issues.some((issue) => issue.code === "LOUDNESS_REPAIR_BLOCKED")).toBe(true);
+    });
+
+    it("exhausts the repair budget honestly after two gain repairs", async () => {
+      const { runtime, row, plan } = await checkStageFixture("loud-budget");
+      vi.spyOn(runtime.service, "checkRender").mockImplementation((id) =>
+        Promise.resolve(checkResult(id, { ok: false, joins: [loudnessFailingJoin(0)] })),
+      );
+      vi.spyOn(runtime.service, "solvePlanSequenceGains").mockImplementation(
+        (_setPlanId: string, options?: { apply?: boolean }) =>
+          ({
+            status: "solved",
+            policyVersion: 1,
+            gains: [{ entryId: plan.entries[0]!.id, gainDb: -3.2, atBound: "max" }],
+            joins: [],
+            profiles: [],
+            blocking: null,
+            unknownJoins: [],
+            applied: options?.apply === true,
+          }) satisfies GainPlanResult & { applied: boolean },
+      );
+      runtime.workflows.canRun = () => true;
+      runtime.workflows.kick();
+      // Two real repair renders run through the pipeline: allow time.
+      await expect
+        .poll(() => runtime.workflows.get(row.id).status, { timeout: 60_000 })
+        .toBe("failed");
+      const done = runtime.workflows.get(row.id);
+      expect(done.loudnessRepairs).toHaveLength(2);
+      expect(done.renderJobIds).toHaveLength(3);
+      expect(done.issues.some((issue) => issue.code === "LOUDNESS_REPAIR_BUDGET_EXHAUSTED")).toBe(
+        true,
+      );
+      expect(done.result?.verified).toBe(false);
+    });
+
+    it("leaves already-good output untouched (no repair attempts)", async () => {
+      const { runtime, row } = await checkStageFixture("loud-good");
+      vi.spyOn(runtime.service, "checkRender").mockImplementation((id) =>
+        Promise.resolve(checkResult(id, { ok: true, joins: [] })),
+      );
+      const solve = vi.spyOn(runtime.service, "solvePlanSequenceGains");
+      runtime.workflows.canRun = () => true;
+      runtime.workflows.kick();
+      await expect.poll(() => runtime.workflows.get(row.id).status).toBe("succeeded");
+      const done = runtime.workflows.get(row.id);
+      expect(done.loudnessRepairs).toBeUndefined();
+      expect(done.renderJobIds).toHaveLength(1);
+      expect(solve).not.toHaveBeenCalled();
+      expect(done.result?.verified).toBe(true);
+    });
   });
 });

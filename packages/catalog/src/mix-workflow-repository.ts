@@ -29,6 +29,19 @@ export type MixWorkflow = {
     trackCount: number;
     durationMs: number;
   } | null;
+  /** L06: bounded loudness-repair attempts, persisted for idempotent
+   * resume and benchmark accounting. Absent on rows written before the
+   * repair system existed. */
+  loudnessRepairs?: Array<{
+    at: string;
+    measurementPolicy: string;
+    planRevision: string;
+    failingJoinOrders: number[];
+    proposedGains: Array<{ entryId: string; gainDb: number }>;
+    renderJobId: string | null;
+    outcome: string;
+    blocking: { kind: string; entryIndex: number; joinIndex: number | null; detail: string } | null;
+  }>;
 };
 
 export class MixWorkflowRepository {

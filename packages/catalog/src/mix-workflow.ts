@@ -592,6 +592,112 @@ export class MixWorkflowCoordinator {
           ),
         );
       }
+      // L06: bounded loudness repair in the normal workflow. The first
+      // remedy class is a JOINT GAIN adjustment (the L04 sequence
+      // solver over the whole connected chain, pins respected); the
+      // repair re-renders and re-checks through the same verified path.
+      // Budget: two extra renders per workflow. Never retries identical
+      // gains, never widens limits; every attempt is persisted on the
+      // row so a resumed workflow does not loop.
+      const repairAttempts = row.loudnessRepairs ?? [];
+      const repairBudget = 2;
+      if (
+        !verified &&
+        levelBlocked.length > 0 &&
+        repairAttempts.length < repairBudget &&
+        !this.stopped &&
+        this.get(row.id).status !== "cancelled"
+      ) {
+        const planRow = this.service.getSetPlan(row.planId!);
+        const solved = this.service.solvePlanSequenceGains(row.planId!, { apply: false });
+        const attempt = {
+          at: new Date().toISOString(),
+          measurementPolicy: check.measurementPolicy,
+          planRevision: planRow.updatedAt,
+          failingJoinOrders: levelBlocked.map((join) => join.order),
+          proposedGains:
+            solved.status === "solved"
+              ? solved.gains.map((gain) => ({ entryId: gain.entryId, gainDb: gain.gainDb }))
+              : [],
+          renderJobId: null as string | null,
+          outcome: "",
+          blocking: solved.status === "unsatisfiable" ? solved.blocking : null,
+        };
+        row.loudnessRepairs = [...repairAttempts, attempt];
+        const currentGains = new Map(planRow.entries.map((entry) => [entry.id, entry.gainDb]));
+        const gainsChanged =
+          solved.status === "solved" &&
+          solved.gains.some((gain) => currentGains.get(gain.entryId) !== gain.gainDb);
+        if (solved.status === "unsatisfiable" || !gainsChanged) {
+          // Honest, actionable termination: the solver names the exact
+          // blocking pin/bound/window, or reports that the current gains
+          // already are the optimum the solver can reach — the failure
+          // needs window/track repair, which is deliberately not
+          // automated yet.
+          attempt.outcome = solved.status === "unsatisfiable" ? "unsatisfiable" : "no-gain-change";
+          row.result = {
+            verified: false,
+            master: job.outputRootRelativePath,
+            listen: job.listenRootRelativePath,
+            trackCount: this.service.getSetPlan(row.planId!).entries.length,
+            durationMs: check.durationMs,
+          };
+          row.status = "failed";
+          row.issues.push(
+            this.issue(
+              "LOUDNESS_REPAIR_BLOCKED",
+              "check",
+              solved.status === "unsatisfiable"
+                ? `Loudness repair could not find feasible gains: ${solved.blocking!.kind} — ${solved.blocking!.detail}.`
+                : "Loudness repair found no gain adjustment to make: the solved chain equals the current gains, so the failure needs a window or track change (not yet automated).",
+              solved.status === "unsatisfiable"
+                ? "Adjust the named pin/headroom constraint or try different windows/tracks in plan:update, then start a new workflow."
+                : "Adjust the failing join's windows or replace a track via plan:update, then start a new workflow.",
+            ),
+          );
+          this.repository.save(row);
+          return;
+        }
+        const applied = this.service.solvePlanSequenceGains(row.planId!, { apply: true });
+        if (applied.status === "solved" && applied.applied) {
+          const repairRenderId = crypto.randomUUID();
+          attempt.outcome = "gain-adjusted-re-render";
+          attempt.renderJobId = repairRenderId;
+          row.renderJobId = repairRenderId;
+          if (!row.renderJobIds.includes(repairRenderId)) row.renderJobIds.push(repairRenderId);
+          row.stage = "render";
+          row.progress = null;
+          row.issues.push({
+            ...this.issue(
+              "LOUDNESS_REPAIR_APPLIED",
+              "check",
+              `Loudness repair attempt ${repairAttempts.length + 1} of ${repairBudget}: applied solved sequence gains (${solved.gains
+                .filter((gain) => currentGains.get(gain.entryId) !== gain.gainDb)
+                .map(
+                  (gain) =>
+                    `${gain.entryId.slice(0, 8)} ${currentGains.get(gain.entryId)} -> ${gain.gainDb} dB`,
+                )
+                .join(", ")}); re-rendering and re-checking.`,
+              "No action needed; the workflow re-verifies the repaired render before delivering.",
+            ),
+            severity: "warning",
+          });
+          this.repository.save(row);
+          return;
+        }
+        attempt.outcome = "apply-failed";
+        row.issues.push(
+          this.issue(
+            "LOUDNESS_REPAIR_BLOCKED",
+            "check",
+            "Loudness repair failed while applying the solved gains.",
+            "Inspect plan:get; the original failure remains in render:check.",
+          ),
+        );
+        row.status = "failed";
+        this.repository.save(row);
+        return;
+      }
       if (job.warnings.length || check.warnings.length)
         row.issues.push({
           ...this.issue(
@@ -611,7 +717,7 @@ export class MixWorkflowCoordinator {
         durationMs: check.durationMs,
       };
       row.status = verified ? "succeeded" : "failed";
-      if (!verified)
+      if (!verified) {
         row.issues.push(
           this.issue(
             "OUTPUT_CHECK_FAILED",
@@ -620,7 +726,17 @@ export class MixWorkflowCoordinator {
             "Inspect render:check and render:manifest; retained master is not a verified first-mix success.",
           ),
         );
-      else row.completedStages.push("check");
+        if (levelBlocked.length > 0 && (row.loudnessRepairs?.length ?? 0) >= 2) {
+          row.issues.push(
+            this.issue(
+              "LOUDNESS_REPAIR_BUDGET_EXHAUSTED",
+              "check",
+              `Loudness repair budget exhausted (${row.loudnessRepairs!.length} attempt(s)); the failing joins still measure outside the verification budget.`,
+              "Inspect render:check for the failing joins; adjust windows or tracks via plan:update and start a new workflow.",
+            ),
+          );
+        }
+      } else row.completedStages.push("check");
     }
     if (this.get(row.id).status !== "cancelled") this.repository.save(row);
   }
