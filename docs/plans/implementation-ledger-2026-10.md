@@ -708,14 +708,20 @@ lint 3 pre-existing max-lines warnings only.
 | L03 resolved loudness profile (core): planning/loudness-profile.ts maps the placed plan geometry (same coordinates the renderer uses) to the five source regions - outgoing solo, outgoing overlap, incoming overlap, incoming solo, subsequent native body (8-bar aim, 4-bar minimum, rate-correct overlap mapping, body capped at the neighboring join, onset offsets are provenance). buildJoinLoudnessProfile summarizes stored series over exactly those intervals: predicted endpoint step with the L00 verdict, overlap excursions beyond the 3 LU envelope, compensated-intro body blast; missing evidence unknown (whole-track = ranking input only). profileIdentityKey invalidates on window/rate/overlap/track/gain/measurement changes. Service getSetPlanLoudnessProfiles: the incident's -6.5 LU local mismatch is visible BEFORE any full render. REMAINING: freeze profiles into resolved-join contracts/evidence and manifest join rows (consumed by L05's predicted-vs-measured comparison) | Delivered (core) | `bbbc3d8` |
 | L04 sequence gain solver (core): domain solveSequenceGains - per-entry intervals from -6/+3 dB, peak ceiling and pins; per-join constraint -budget - d_i <= g_(i+1) - g_i <= budget - d_i (2 LU budget, 1 LU aim); chain feasibility propagation; deterministic two-phase selection (aim then budget); rounding re-clamped under bounds; infeasibility reported as the exact blocking pin/peak/gain/local-window, never clamped. planning/gain-plan.ts derives d_i from the L03 profile regions; service.solvePlanSequenceGains applies solved chains as derived gains (one value everywhere) and leaves unsatisfiable plans untouched with the reason. Acceptance: the -11.2 LUFS boundary counterexample solved (incoming held at its -3.4 dB peak cap, outgoing comes down); A-B-C repairs move the whole component; gains never exceed bounds; pins honored and named when blocking; deterministic; unknown stays unknown. REMAINING: run inside candidate placement (windows.ts/timeline.ts feasibility) and reselect-on-infeasible, short-preview verification of proposals | Delivered (core) | `b934ba6` |
 
-Not started: L07's remaining scope - expanding tools/scripts/audio-regression-corpus.mts and
-processed-deck-corpus.mts with the twelve required synthetic defect classes (the per-task
-regression fixtures for L00/L03/L04/L05/L06 live in the unit suites), the frozen-corpus tuning
-and matched-volume listening evaluation (owner sessions on real material), and the release
-report. Noted integration debt, recorded per task above: freezing L03 profiles into resolved-join
-contracts/evidence and manifest join rows; running the L04 solver inside candidate placement
-(windows/timeline feasibility with reselect-on-infeasible) and short-preview verification of
-solver proposals.
+Not started: L07's remaining scope - frozen-corpus tuning and matched-volume listening
+evaluation (owner sessions on the owner's real material, including both incident masters and
+the manual repair, which are now exposed tuning cases), and the release report. The automated
+L07 portion is delivered: tools/scripts/loudness-regression-corpus.mts runs the investigation's
+required synthetic defect classes through REAL ffmpeg and the production paths (scan, analysis,
+render, checkRender, plan editing, backfill, solver) with a committed first-run report (10
+cases: 9 TRUE-POSITIVE, 1 TRUE-NEGATIVE, 0 escapes, 0 false alarms, 95 s; the incident drop
+reproduces at exactly -6.5 LU measured under a -4 LU planned step). Exit code gates on any
+escape or false alarm. Re-run green after the L04 planner integration (101 s). Remaining
+integration debt: freezing L03 profiles into resolved-join contracts/evidence and manifest join
+rows (consumed by L05's predicted-vs-measured comparison), and short-preview verification of
+solver proposals. Cleared by `4d50a42`: the L04 solver now runs inside candidate placement and
+every plan edit (createSetPlan, updateSetPlan, clone --replan) with pins preserved, unknown
+anchors unchanged, unsatisfiable chains left on level-match gains for the honest repair path.
 
 | L05 output gating (core) | Delivered | `7967ec4` |
 
