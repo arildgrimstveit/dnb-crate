@@ -14,6 +14,7 @@ import { buildEntries, playableMs, type TimelineAnalysis } from "./timeline.ts";
 import type { RecipeRecallLookup } from "./recall.ts";
 import type { CompiledPlanningConstraints } from "./constraints.ts";
 import { artistKey, isEnergyDeathContinuity } from "./shared.ts";
+import type { ProfileSeries } from "./loudness-profile.ts";
 
 export function hasShortPlayable(entries: SetPlanEntry[], tracks: Track[]): boolean {
   const durations = new Map(tracks.map((track) => [track.id, track.durationMs]));
@@ -98,6 +99,8 @@ export function makeEntryRebuilder(
     dropAnchored?: boolean | undefined;
     targetBpm?: number | null;
     recall?: RecipeRecallLookup | null;
+    /** L03: stored loudness series lookup for contract profile freezes. */
+    loudnessSeries?: (trackId: string) => ProfileSeries | null;
   },
 ): EntryRebuilder {
   const rebuildEntries = (tracks: Track[]) =>
@@ -114,6 +117,7 @@ export function makeEntryRebuilder(
         dropAnchored: options.dropAnchored,
         targetBpm: options.targetBpm,
         recall: options.recall,
+        loudnessSeries: options.loudnessSeries,
       },
     );
   const rebuildEntriesOrNull = (tracks: Track[]): SetPlanEntry[] | null => {

@@ -16,6 +16,7 @@ import {
 import { createFakeFfmpegRunner, ProcessRunError, sha256Json } from "@dnb-crate/audio-renderer";
 
 import { createCatalogRuntime, writeSineWav } from "../src/index.ts";
+import { analysisToTimeline, buildEntries } from "../src/planning/timeline.ts";
 
 function testConfig(root: string): AppConfig {
   return {
@@ -2367,6 +2368,133 @@ describe("L00 loudness-continuity delivery guard (19 October incident)", () => {
     expect(checked.levelCheck.blockedJoinOrders).toEqual([0]);
     expect(checked.failures.join("\n")).toMatch(/level step unmeasured/);
     expect(checked.warnings.join("\n")).toMatch(/loudness curve unmeasured/);
+  });
+
+  it("carries the frozen predicted profile onto the manifest and reconciles it against the measurement", async () => {
+    // L03 integration: a plan built with stored series carries a
+    // predicted loudness profile in its resolved-join contract; the
+    // manifest row freezes it at render time, and checkRender compares
+    // predicted vs measured explicitly — no live catalog lookups for an
+    // old render.
+    const { catalog, plan: seedPlan } = await seededLibrary();
+    const tracks = catalog.service.searchTracks({ limit: 50 }).tracks;
+    const storeSeries = (trackId: string, lufs: number) => {
+      const hopMs = 100;
+      const frames = 1_500;
+      const values: number[] = Array.from({ length: frames }, () => lufs);
+      catalog.analyses.saveLoudness(trackId, {
+        hopMs,
+        sourceIdentity: "ebur128/peak=true@test",
+        shortTermLufs: values,
+        momentaryLufs: values.map(() => null),
+        coverage: 1,
+        medianShortTermLufs: lufs,
+        p10ShortTermLufs: lufs,
+        p90ShortTermLufs: lufs,
+        integratedLufs: lufs,
+        truePeakDb: -3,
+        contentHash: `${trackId}-hash`,
+        firstFrameMs: 0,
+        sourceDurationMs: frames * hopMs,
+        meterVersion: "test",
+        measuredAt: new Date(0).toISOString(),
+      });
+    };
+    const alpha = tracks.find((track) => track.title === "Alpha")!;
+    const bravo = tracks.find((track) => track.title === "Bravo")!;
+    for (const track of [alpha, bravo]) {
+      catalog.analyses.upsert({
+        trackId: track.id,
+        analyzerName: DSP_ANALYZER_NAME,
+        analyzerVersion: DSP_ANALYZER_VERSION,
+        bpm: 174,
+        bpmConfidence: 0.9,
+        bpmRaw: 174,
+        beatTimesMs: Array.from({ length: 64 }, (_, i) => i * 345),
+        downbeatTimesMs: [0, 1380],
+        gridRejected: false,
+        gridRejectionReason: null,
+        musicalKey: "Fm",
+        keyConfidence: 0.7,
+        keyMode: "minor",
+        camelotKey: "4A",
+        tempoStability: 0.8,
+        downbeatConfidence: 0.8,
+        integratedLufs: -13,
+        truePeakDb: -3,
+        lowBandEnergy: null,
+        midBandEnergy: null,
+        highBandEnergy: null,
+        waveformSummary: null,
+        beatAnchorMs: null,
+        descriptors: null,
+        engineRuntimeMs: 1,
+        analyzedAt: new Date().toISOString(),
+        suggestedCues: [],
+        sections: [],
+      });
+    }
+    storeSeries(alpha.id, -10);
+    storeSeries(bravo.id, -16);
+    // Build the plan through buildEntries WITH the series lookup so the
+    // stamped contract freezes its predicted profile (gains stay the
+    // level-match values: 0/0 against equal integrated summaries).
+    const analysisToTrack = (trackId: string) => {
+      const track = catalog.repository.findById(trackId)!;
+      const row = catalog.analyses.findByTrackId(trackId);
+      return {
+        ...track,
+        analysis: row ? analysisToTimeline(row) : null,
+      };
+    };
+    const entries = buildEntries(
+      [analysisToTrack(alpha.id), analysisToTrack(bravo.id)],
+      1000,
+      new Map([
+        [
+          alpha.id,
+          {
+            sourceStartMs: 0,
+            sourceEndMs: 8000,
+            transitionToNext: seedPlan.entries[0]!.transitionToNext,
+          },
+        ],
+        [bravo.id, { sourceStartMs: 0, sourceEndMs: 8000 }],
+      ]),
+      { loudnessSeries: (trackId) => catalog.analyses.getLoudness(trackId) },
+    );
+    const plan: SetPlanV1 = {
+      ...seedPlan,
+      entries,
+    };
+    catalog.setPlans.save(plan, 1, {
+      seed: 1,
+      selected: [],
+      rejected: [],
+      harmonicCoverage: { knownJoins: 0, totalJoins: 0 },
+    });
+    const contract = (entries[0]!.transitionToNext!.parameters as Record<string, unknown>)
+      .resolvedJoin as { loudness?: { predictedEndpointStepLu: number | null } | null };
+    expect(contract?.loudness?.predictedEndpointStepLu).toBeCloseTo(-6, 1);
+    const started = await catalog.service.startSetRender({ setPlanId: plan.id });
+    const done = await catalog.service.waitForRenderJob(started.job.id, 15_000);
+    expect(done.status).toBe("succeeded");
+    const manifest = catalog.service.getRenderManifest(done.id);
+    // The manifest row froze the prediction.
+    expect(manifest.tracks[0]?.predictedLoudness?.predictedEndpointStepLu).toBeCloseTo(-6, 1);
+    const checked = await catalog.service.checkRender(done.id);
+    const join = checked.joins[0]!;
+    // Predicted vs measured, reconciled explicitly: the fake master
+    // measures a flat curve (step 0), so the delta is the full
+    // prediction — exactly the source-arithmetic-vs-blend disagreement
+    // the field exists to expose.
+    expect(join.predictedEndpointStepLu).toBeCloseTo(-6, 1);
+    expect(join.predictedMinusMeasuredLu).toBeCloseTo(-6 - (join.levelStepLu ?? 0), 1);
+    // The plan-side prediction blocks verification only through the
+    // MEASURED gate (L00/L05): the frozen profile is evidence, not a
+    // verdict on the render.
+    expect(join.levelStepStatus).toBe("pass");
+    expect(checked.ok).toBe(true);
   });
 
   it("reuses the persisted verdict for unchanged bytes and re-measures on mutation (L05)", async () => {

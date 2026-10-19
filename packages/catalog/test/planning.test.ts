@@ -4744,4 +4744,104 @@ describe("L04 sequence solver in plan creation (19 October incident)", () => {
     });
     expect(created.plan.entries.map((entry) => entry.gainDb)).toEqual([0, 0]);
   });
+
+  it("freezes the predicted loudness profile into the resolved-join contract (L03)", () => {
+    // With stored series, the stamped contract carries its PREDICTED
+    // profile: the join-local ungained difference, the predicted
+    // endpoint step under the RESOLVED gains (the solver's), the
+    // verdict, and the measurement identity (source identities and
+    // content hashes) — everything a render-side check needs to compare
+    // predicted vs measured WITHOUT touching the live catalog.
+    const catalog = runtime();
+    const a = seedTrack(catalog, {
+      title: "Freeze A",
+      artist: "A",
+      bpm: 174,
+      camelot: "11A",
+      energy: 6,
+    });
+    const b = seedTrack(catalog, {
+      title: "Freeze B",
+      artist: "B",
+      bpm: 174,
+      camelot: "12A",
+      energy: 6,
+    });
+    stubDescriptors(catalog, a, { energy: 0.7 }, { bpm: 174, integratedLufs: -10 });
+    stubDescriptors(catalog, b, { energy: 0.7 }, { bpm: 174, integratedLufs: -10 });
+    storeConstantSeries(catalog, a, -10);
+    storeConstantSeries(catalog, b, -14);
+    const created = createPlan(catalog, {
+      name: "Frozen profile",
+      targetDurationMs: 240_000,
+      startTrackId: a,
+      endTrackId: b,
+      seed: 1,
+    });
+    const parameters = created.plan.entries[0]!.transitionToNext!.parameters as Record<
+      string,
+      unknown
+    >;
+    const contract = parameters.resolvedJoin as
+      | {
+          loudness?: {
+            policyVersion: number;
+            ungainedDifferenceLu: number | null;
+            predictedEndpointStepLu: number | null;
+            endpointVerdict: { status: string };
+            measurement: {
+              outgoingContentHash: string | null;
+              incomingContentHash: string | null;
+            };
+          } | null;
+        }
+      | undefined;
+    expect(contract).toBeDefined();
+    expect(contract!.loudness).toBeDefined();
+    const loudness = contract!.loudness!;
+    expect(loudness.policyVersion).toBe(1);
+    expect(loudness.ungainedDifferenceLu).toBeCloseTo(-4, 1);
+    // Under the solver-adjusted gains the predicted step is within the
+    // budget — the frozen prediction and the entry gains are one
+    // decision.
+    expect(loudness.predictedEndpointStepLu).not.toBeNull();
+    expect(Math.abs(loudness.predictedEndpointStepLu!)).toBeLessThanOrEqual(2.01);
+    expect(loudness.endpointVerdict.status).toBe("pass");
+    expect(loudness.measurement.outgoingContentHash).toBe(`${a}-hash`);
+    expect(loudness.measurement.incomingContentHash).toBe(`${b}-hash`);
+  });
+
+  it("leaves the contract's loudness block absent without stored series (unknown stays unknown)", () => {
+    const catalog = runtime();
+    const a = seedTrack(catalog, {
+      title: "NoSeries A",
+      artist: "A",
+      bpm: 174,
+      camelot: "11A",
+      energy: 6,
+    });
+    const b = seedTrack(catalog, {
+      title: "NoSeries B",
+      artist: "B",
+      bpm: 174,
+      camelot: "12A",
+      energy: 6,
+    });
+    stubDescriptors(catalog, a, { energy: 0.7 }, { bpm: 174, integratedLufs: -10 });
+    stubDescriptors(catalog, b, { energy: 0.7 }, { bpm: 174, integratedLufs: -12 });
+    const created = createPlan(catalog, {
+      name: "No frozen profile",
+      targetDurationMs: 240_000,
+      startTrackId: a,
+      endTrackId: b,
+      seed: 1,
+    });
+    const parameters = created.plan.entries[0]!.transitionToNext!.parameters as Record<
+      string,
+      unknown
+    >;
+    const contract = parameters.resolvedJoin as { loudness?: unknown } | undefined;
+    expect(contract).toBeDefined();
+    expect(contract!.loudness).toBeUndefined();
+  });
 });

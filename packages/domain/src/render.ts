@@ -78,6 +78,27 @@ export type RenderManifestTrack = {
   outgoingLufs?: number | null;
   incomingLufs?: number | null;
   camelotDistance?: number | null;
+  /** L03 integration: the join's PREDICTED loudness profile frozen into
+   * the resolved-join contract at planning time and copied onto the
+   * manifest row — render-side checks compare it against the measured
+   * curve without fetching live catalog measurements. Absent when the
+   * contract carries no profile (no stored series at plan time). */
+  predictedLoudness?: {
+    policyVersion: number;
+    ungainedDifferenceLu: number | null;
+    predictedEndpointStepLu: number | null;
+    endpointVerdict: { status: "pass" | "review" | "fail" | "unmeasured"; reason: string | null };
+    regions: {
+      outgoingSolo: { medianLufs: number; coverage: number } | null;
+      incomingSolo: { medianLufs: number; coverage: number } | null;
+    };
+    measurement: {
+      outgoingSourceIdentity: string | null;
+      incomingSourceIdentity: string | null;
+      outgoingContentHash: string | null;
+      incomingContentHash: string | null;
+    };
+  } | null;
 };
 
 export type FrozenJoinEvidence = {

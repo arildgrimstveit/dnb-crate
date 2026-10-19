@@ -199,6 +199,15 @@ export type RenderCheckJoin = {
   levelStepStatus: "pass" | "review" | "fail" | "unmeasured";
   /** Null on pass; otherwise the budget breach or process-failure reason. */
   levelStepReason: string | null;
+  /** L03/L05: the PREDICTED endpoint step frozen into the plan's
+   * resolved-join contract (null when the contract carried no profile).
+   * Comparing predicted and measured explicitly is the predicted-vs-
+   * measured reconciliation the incident handoff asked for. */
+  predictedEndpointStepLu: number | null;
+  /** predicted minus measured; null when either side is unknown. A
+   * large positive/negative delta means source-only arithmetic and the
+   * rendered blend disagree (EQ, crossfade summation, stretch). */
+  predictedMinusMeasuredLu: number | null;
   /** L05: the full curve-based verdict this join's status came from —
    * endpoint anchors, overlap trajectory and incoming body, or null
    * when no verdict was computed. */
@@ -1100,6 +1109,16 @@ export class RenderCoordinator {
               ? levelCheck.reasons.join("; ")
               : null,
         levelCheckDetail: levelCheck ?? null,
+        predictedEndpointStepLu: outgoing.predictedLoudness?.predictedEndpointStepLu ?? null,
+        predictedMinusMeasuredLu:
+          (outgoing.predictedLoudness?.predictedEndpointStepLu ?? null) != null &&
+          levelStepLu != null
+            ? Number(
+                (
+                  (outgoing.predictedLoudness!.predictedEndpointStepLu as number) - levelStepLu
+                ).toFixed(2),
+              )
+            : null,
         lowOverlapSec,
         outgoingRate: outgoing.playbackRate,
         incomingRate: incoming.playbackRate,
@@ -1750,6 +1769,17 @@ export class RenderCoordinator {
               ? undefined
               : plan.entries.find((entry) => entry.id === segment.entryId)?.transitionToNext
                   ?.parameters;
+          // L03: the frozen predicted profile rides the manifest row so
+          // checks never fetch live catalog measurements for an old
+          // render (predicted vs measured comparison, L05).
+          const predictedLoudness =
+            params != null &&
+            typeof params === "object" &&
+            params.resolvedJoin != null &&
+            typeof params.resolvedJoin === "object"
+              ? (((params.resolvedJoin as { loudness?: unknown }).loudness as
+                  RenderManifestTrack["predictedLoudness"] | undefined) ?? null)
+              : null;
           return {
             ...toManifestTrack(
               segment,
@@ -1760,6 +1790,7 @@ export class RenderCoordinator {
               analysisOf(segment.trackId),
               analysisOf(segments[index + 1]?.trackId ?? ""),
             ),
+            ...(predictedLoudness != null ? { predictedLoudness } : {}),
             ...(typeof params?.appliedRecipeId === "string"
               ? { appliedRecipeId: params.appliedRecipeId }
               : {}),

@@ -39,6 +39,13 @@ export type MixWorkflow = {
     failingJoinOrders: number[];
     proposedGains: Array<{ entryId: string; gainDb: number }>;
     renderJobId: string | null;
+    /** Short-preview verification of the solver proposal (L04 debt):
+     * the preview render of the failing join and its measured verdict.
+     * A preview that still measures a severe discontinuity rejects the
+     * proposal before a full render is spent — source-only LUFS
+     * arithmetic cannot model EQ, crossfade summation or stretch. */
+    previewRenderId?: string | null;
+    previewVerdict?: "pass" | "review" | "fail" | "unmeasured" | null;
     outcome: string;
     blocking: { kind: string; entryIndex: number; joinIndex: number | null; detail: string } | null;
   }>;

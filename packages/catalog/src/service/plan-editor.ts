@@ -20,6 +20,7 @@ import type { TrackRepository } from "../repository.ts";
 import { buildEntries, type TimelineAnalysis } from "../planning/timeline.ts";
 import { validateSetPlan } from "../planning/validate.ts";
 import type { RecipeRecallLookup } from "../planning/recall.ts";
+import type { ProfileSeries } from "../planning/loudness-profile.ts";
 
 /** What the plan editor needs from the owning service. CatalogService
  * satisfies this structurally (the members are internal-public). */
@@ -37,6 +38,8 @@ export type PlanEditingService = {
     entries: ReadonlyArray<SetPlanEntry>,
     targetBpm: number | null,
   ): SetPlanEntry[];
+  /** L03: stored loudness series lookup for contract profile freezes. */
+  loudnessSeriesFor(trackId: string): ProfileSeries | null;
   qualityFor(
     plan: SetPlanV1,
     options: {
@@ -521,7 +524,11 @@ export function applySetPlanUpdate(
       orderedTracks.map((track) => ({ ...track, analysis: service.toTimeline(track) })),
       undefined,
       new Map(entries.map((entry) => [entry.trackId, entry])),
-      { targetBpm: stored.plan.targetBpm, recall: service.recipeLookupFor(stored.plan) },
+      {
+        targetBpm: stored.plan.targetBpm,
+        recall: service.recipeLookupFor(stored.plan),
+        loudnessSeries: (trackId: string) => service.loudnessSeriesFor(trackId),
+      },
     ),
     stored.plan.targetBpm,
   );
@@ -624,6 +631,7 @@ export function cloneSetPlanInto(
             dropAnchored: true,
             targetBpm: stored.plan.targetBpm,
             recall: service.recipeLookupFor(stored.plan),
+            loudnessSeries: (trackId: string) => service.loudnessSeriesFor(trackId),
           },
         ),
         stored.plan.targetBpm,

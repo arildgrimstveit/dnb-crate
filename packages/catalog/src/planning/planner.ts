@@ -47,6 +47,7 @@ import {
 } from "./selection.ts";
 import { buildPlanningPool } from "./pool.ts";
 import { buildFinalPlan } from "./finalize.ts";
+import type { ProfileSeries } from "./loudness-profile.ts";
 import { repairSequence } from "./repair-search.ts";
 import type { RecipeRecallLookup } from "./recall.ts";
 
@@ -78,6 +79,9 @@ export function draftSetPlan(
     chainSearch?: boolean;
     /** Bounded alternate opener attempt; never changes the user's seed or constraints. */
     openerAttempt?: number;
+    /** L03: stored loudness series lookup — stamped contracts carry
+     * their predicted loudness profiles when series evidence exists. */
+    loudnessSeries?: (trackId: string) => ProfileSeries | null;
   } = {},
 ): { plan: SetPlanV1; explanation: PlanExplanation; partial: boolean; partialReasons: string[] } {
   const seed = input.seed ?? 1;
@@ -131,6 +135,7 @@ export function draftSetPlan(
     dropAnchored: input.dropAnchored,
     targetBpm: input.targetBpm,
     recall: recipeLookup,
+    loudnessSeries: options.loudnessSeries,
   });
   const selectionQualityFailure = makeSelectionQualityCheck({
     qualityPolicy,

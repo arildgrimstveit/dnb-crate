@@ -56,6 +56,8 @@ export const mixWorkflowDataSchema = z.object({
         failingJoinOrders: z.array(z.number().int()),
         proposedGains: z.array(z.object({ entryId: z.string(), gainDb: z.number() })),
         renderJobId: z.string().nullable(),
+        previewRenderId: z.string().nullable().optional(),
+        previewVerdict: z.enum(["pass", "review", "fail", "unmeasured"]).nullable().optional(),
         outcome: z.string(),
         blocking: z
           .object({

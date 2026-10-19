@@ -386,6 +386,7 @@ export {
   type JoinUnresolvedOutcome,
   type JoinUnresolvedReason,
   type ResolvedJoinContext,
+  type ResolvedJoinLoudness,
   joinUnresolvedOutcomeSchema,
   joinUnresolvedReasonSchema,
   resolveJoinInputs,
@@ -394,6 +395,7 @@ export {
   resolvedJoinEvidenceSchema,
   resolvedJoinGainSchema,
   resolvedJoinGeometrySchema,
+  resolvedJoinLoudnessSchema,
   resolvedJoinStillFits,
   resolvedJoinTreatmentSchema,
 } from "./contracts/resolved-join.ts";

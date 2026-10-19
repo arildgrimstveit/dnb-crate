@@ -490,6 +490,13 @@ export class CatalogService {
     return { ...result, applied: true };
   }
 
+  /** L03: stored time-indexed loudness series for a track (null when
+   * none is stored) — plan builds freeze predicted profiles into the
+   * stamped join contracts. */
+  loudnessSeriesFor(trackId: string): ProfileSeries {
+    return this.analyses.getLoudness(trackId);
+  }
+
   getAnalysisStatus(analysisJobId?: string): { jobs: AnalysisJob[] } {
     return this.analysis.getStatus(analysisJobId);
   }
@@ -1026,6 +1033,9 @@ export class CatalogService {
         feedback: this.feedback.index(),
         recipes: this.recipes,
         varietyHistory,
+        // L03: stamped contracts carry their predicted loudness
+        // profiles whenever stored series evidence exists.
+        loudnessSeries: (trackId: string) => this.analyses.getLoudness(trackId),
       },
     );
     const tracksById = new Map(allTracks.map((track) => [track.id, track]));

@@ -62,6 +62,8 @@ import {
   planPhraseWindow,
   type PhraseWindow,
 } from "./windows.ts";
+import { buildJoinLoudnessProfile, type ProfileSeries } from "./loudness-profile.ts";
+import type { ResolvedJoinContext, ResolvedJoinLoudness } from "@dnb-crate/domain";
 
 export type TimelineAnalysis = {
   gridOk: boolean;
@@ -769,6 +771,13 @@ export function buildEntries(
     dropAnchored?: boolean;
     targetBpm?: number | null;
     recall?: RecipeRecallLookup | null;
+    /** L03: stored time-indexed loudness lookup. When provided, every
+     * stamped resolved-join contract carries its PREDICTED loudness
+     * profile (computed from the same placed regions the renderer
+     * plays, under the entries' resolved gains). Null/absent lookup or
+     * missing series leaves the contract's loudness block absent —
+     * unknown stays unknown. */
+    loudnessSeries?: (trackId: string) => ProfileSeries | null;
   } = {},
 ): SetPlanEntry[] {
   // Q04 (owner decision, 18 Oct): the section-aware body value is the gain
@@ -1181,6 +1190,96 @@ export function buildEntries(
       transitionToNext: stampedTransition,
     });
     timeline = joinAnchorMs;
+  }
+  // L03 integration: freeze the PREDICTED loudness profile into each
+  // stamped resolved-join contract. The stamp runs AFTER the entry loop
+  // because the incoming deck's resolved gain is only final then; the
+  // profile reads the same placed regions the renderer plays, under the
+  // final gains, so the contract's prediction and the entry gains are
+  // one decision. Joins without a stamped contract (unresolved outcomes,
+  // invalidated placements) carry no prediction; missing series leaves
+  // the loudness block absent — unknown stays unknown.
+  if (options.loudnessSeries != null) {
+    const barMs =
+      options.targetBpm != null && options.targetBpm > 0 ? (4 * 60_000) / options.targetBpm : null;
+    for (let index = 0; index + 1 < entries.length; index += 1) {
+      const outgoing = entries[index]!;
+      const incoming = entries[index + 1]!;
+      const transition = outgoing.transitionToNext;
+      const parameters = transition?.parameters as Record<string, unknown> | undefined;
+      const contract = parameters?.resolvedJoin as ResolvedJoinContext | undefined;
+      if (!transition || !parameters || contract == null) {
+        continue;
+      }
+      const profile = buildJoinLoudnessProfile({
+        outgoingTrackId: outgoing.trackId,
+        incomingTrackId: incoming.trackId,
+        outgoing: {
+          sourceStartMs: outgoing.sourceStartMs,
+          sourceEndMs: outgoing.sourceEndMs,
+          playbackRate: outgoing.playbackRate,
+        },
+        incoming: {
+          sourceStartMs: incoming.sourceStartMs,
+          sourceEndMs: incoming.sourceEndMs,
+          playbackRate: incoming.playbackRate,
+        },
+        overlapMs: transition.durationMs,
+        incomingNextOverlapMs: incoming.transitionToNext?.durationMs ?? null,
+        barMs,
+        outgoingGainDb: outgoing.gainDb,
+        incomingGainDb: incoming.gainDb,
+        outgoingSeries: options.loudnessSeries(outgoing.trackId),
+        incomingSeries: options.loudnessSeries(incoming.trackId),
+      });
+      if (
+        profile.regions.outgoingSolo.medianLufs == null &&
+        profile.regions.incomingSolo.medianLufs == null
+      ) {
+        continue;
+      }
+      const loudness: ResolvedJoinLoudness = {
+        policyVersion: profile.policyVersion,
+        ungainedDifferenceLu:
+          profile.regions.incomingSolo.medianLufs != null &&
+          profile.regions.outgoingSolo.medianLufs != null
+            ? Number(
+                (
+                  profile.regions.incomingSolo.medianLufs - profile.regions.outgoingSolo.medianLufs
+                ).toFixed(2),
+              )
+            : null,
+        predictedEndpointStepLu: profile.predictedEndpointStepLu,
+        endpointVerdict: profile.endpointVerdict,
+        regions: {
+          outgoingSolo:
+            profile.regions.outgoingSolo.medianLufs == null
+              ? null
+              : {
+                  medianLufs: profile.regions.outgoingSolo.medianLufs,
+                  coverage: profile.regions.outgoingSolo.coverage ?? 0,
+                },
+          incomingSolo:
+            profile.regions.incomingSolo.medianLufs == null
+              ? null
+              : {
+                  medianLufs: profile.regions.incomingSolo.medianLufs,
+                  coverage: profile.regions.incomingSolo.coverage ?? 0,
+                },
+        },
+        measurement: profile.measurement,
+      };
+      entries[index] = {
+        ...outgoing,
+        transitionToNext: {
+          ...transition,
+          parameters: {
+            ...parameters,
+            resolvedJoin: { ...contract, loudness },
+          } as unknown as typeof transition.parameters,
+        },
+      };
+    }
   }
   return entries;
 }

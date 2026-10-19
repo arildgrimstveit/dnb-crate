@@ -102,6 +102,46 @@ export const resolvedJoinGainSchema = z.object({
   trackId: z.string().optional(),
 });
 
+const resolvedJoinRegionSchema = z.object({
+  medianLufs: z.number(),
+  coverage: z.number().min(0).max(1),
+});
+
+/**
+ * L03 integration: the join's PREDICTED loudness profile frozen into the
+ * contract at resolution time — the same placed regions the renderer
+ * plays, summarized from the stored time-indexed series under the
+ * contract's resolved gains. Render-side checks (L05) compare this
+ * prediction against the measured curve without fetching live catalog
+ * measurements for an old render. Absent/null on contracts stamped
+ * without stored series (unknown stays unknown — never a guessed
+ * profile).
+ */
+export const resolvedJoinLoudnessSchema = z.object({
+  policyVersion: z.number().int().positive(),
+  /** Join-local ungained difference (incoming solo minus outgoing
+   * solo); null when either side lacks evidence. */
+  ungainedDifferenceLu: z.number().nullable(),
+  /** Predicted endpoint step under the contract's resolved gains. */
+  predictedEndpointStepLu: z.number().nullable(),
+  endpointVerdict: z.object({
+    status: z.enum(["pass", "review", "fail", "unmeasured"]),
+    reason: z.string().nullable(),
+  }),
+  regions: z.object({
+    outgoingSolo: resolvedJoinRegionSchema.nullable(),
+    incomingSolo: resolvedJoinRegionSchema.nullable(),
+  }),
+  measurement: z.object({
+    outgoingSourceIdentity: z.string().nullable(),
+    incomingSourceIdentity: z.string().nullable(),
+    outgoingContentHash: z.string().nullable(),
+    incomingContentHash: z.string().nullable(),
+  }),
+});
+
+export type ResolvedJoinLoudness = z.infer<typeof resolvedJoinLoudnessSchema>;
+
 export const resolvedJoinContextSchema = z.object({
   schemaVersion: z.literal(1),
   policyVersion: z.number().int().positive(),
@@ -113,6 +153,9 @@ export const resolvedJoinContextSchema = z.object({
   evidence: resolvedJoinEvidenceSchema,
   treatment: resolvedJoinTreatmentSchema,
   gain: resolvedJoinGainSchema,
+  /** L03: predicted profile frozen at resolution (additive; older
+   * contracts carry none). */
+  loudness: resolvedJoinLoudnessSchema.nullable().optional(),
 });
 
 export type ResolvedJoinContext = z.infer<typeof resolvedJoinContextSchema>;
@@ -162,6 +205,9 @@ export type JoinInputs = {
     policyVersion?: number;
     trackId?: string;
   };
+  /** L03: predicted loudness profile frozen at resolution; omitted or
+   * null when either deck lacks stored series evidence. */
+  loudness?: ResolvedJoinLoudness | null;
 };
 
 export type JoinResolution =
@@ -304,6 +350,7 @@ export function resolveJoinInputs(inputs: JoinInputs): JoinResolution {
     evidence: inputs.evidence,
     treatment: inputs.treatment,
     gain: inputs.gain,
+    ...(inputs.loudness != null ? { loudness: inputs.loudness } : {}),
   });
   if (!parsed.success) {
     return unresolved("invalid-geometry", parsed.error.issues.map((i) => i.message).join("; "));

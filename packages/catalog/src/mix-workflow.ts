@@ -620,6 +620,8 @@ export class MixWorkflowCoordinator {
               ? solved.gains.map((gain) => ({ entryId: gain.entryId, gainDb: gain.gainDb }))
               : [],
           renderJobId: null as string | null,
+          previewRenderId: null as string | null,
+          previewVerdict: null as "pass" | "review" | "fail" | "unmeasured" | null,
           outcome: "",
           blocking: solved.status === "unsatisfiable" ? solved.blocking : null,
         };
@@ -660,6 +662,61 @@ export class MixWorkflowCoordinator {
         }
         const applied = this.service.solvePlanSequenceGains(row.planId!, { apply: true });
         if (applied.status === "solved" && applied.applied) {
+          // L04 debt: verify the solver proposal in a SHORT RENDERED
+          // PREVIEW of the failing join before spending a full render.
+          // Source-only LUFS arithmetic cannot model EQ, crossfade
+          // summation or time-stretch effects; a preview that still
+          // measures a SEVERE discontinuity rejects the proposal. A
+          // review/unmeasured preview proceeds — the full render and its
+          // checks stay authoritative.
+          const failingOrder = levelBlocked[0]!.order;
+          const transitionId =
+            this.service.getSetPlan(row.planId!).entries[failingOrder]?.transitionToNext?.id ??
+            null;
+          if (transitionId != null) {
+            const preview = await this.service.createTransitionPreview({
+              setPlanId: row.planId!,
+              transitionId,
+            });
+            const previewDone = await this.service.waitForRenderJob(preview.job.id, 180_000);
+            if (
+              previewDone.status === "succeeded" &&
+              this.get(row.id).status !== "cancelled" &&
+              !this.stopped
+            ) {
+              const previewCheck = await this.service.checkRender(
+                previewDone.id,
+                this.abort.signal,
+                {
+                  audioVerification: "off",
+                },
+              );
+              const previewJoin = previewCheck.joins[0];
+              attempt.previewRenderId = previewDone.id;
+              attempt.previewVerdict = previewJoin?.levelStepStatus ?? "unmeasured";
+              if (previewJoin?.levelStepStatus === "fail") {
+                attempt.outcome = "preview-rejected";
+                row.result = {
+                  verified: false,
+                  master: job.outputRootRelativePath,
+                  listen: job.listenRootRelativePath,
+                  trackCount: this.service.getSetPlan(row.planId!).entries.length,
+                  durationMs: check.durationMs,
+                };
+                row.status = "failed";
+                row.issues.push(
+                  this.issue(
+                    "LOUDNESS_REPAIR_PREVIEW_REJECTED",
+                    "check",
+                    `Short-preview verification of the solved gains still measures a severe loudness discontinuity (${previewJoin.levelStepReason}); the full render was not spent.`,
+                    "The gain arithmetic cannot fix this join - adjust its windows or replace a track via plan:update, then start a new workflow.",
+                  ),
+                );
+                this.repository.save(row);
+                return;
+              }
+            }
+          }
           const repairRenderId = crypto.randomUUID();
           attempt.outcome = "gain-adjusted-re-render";
           attempt.renderJobId = repairRenderId;
