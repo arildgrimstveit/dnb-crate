@@ -25,6 +25,7 @@ import type {
   ServerStatus,
   SetPlanSummary,
   SetPlanV1,
+  SetPlanEntry,
   PlanExplanation,
   Track,
   TrackAnalysisView,
@@ -96,7 +97,11 @@ import {
   buildJoinLoudnessProfile,
   type ProfileSeries,
 } from "./planning/loudness-profile.ts";
-import { planSequenceGains, type GainPlanResult } from "./planning/gain-plan.ts";
+import {
+  planSequenceGains,
+  applySequenceGainsToEntries,
+  type GainPlanResult,
+} from "./planning/gain-plan.ts";
 import { LEVEL_MATCH_GAIN_POLICY_VERSION } from "@dnb-crate/domain";
 import { validateSetPlan } from "./planning/validate.ts";
 import type { TrackRepository } from "./repository.ts";
@@ -422,23 +427,18 @@ export class CatalogService {
   ): GainPlanResult & { applied: boolean } {
     const stored = this.requirePlan(setPlanId);
     const entries = [...stored.plan.entries].sort((a, b) => a.order - b.order);
-    const seriesByTrackId = new Map<string, ProfileSeries>();
-    const truePeakByTrack = new Map<string, number | null>();
-    for (const entry of entries) {
-      const series = this.analyses.getLoudness(entry.trackId);
-      seriesByTrackId.set(entry.trackId, series);
-      truePeakByTrack.set(
-        entry.trackId,
-        series?.truePeakDb ?? this.analyses.findByTrackId(entry.trackId)?.truePeakDb ?? null,
-      );
-    }
+    // L04: anchor from the SAME level-match inputs buildEntries uses
+    // (body value, integrated fallback); the stored series supplies the
+    // join-local constraints.
+    const context = this.sequenceGainContextFor(entries.map((entry) => entry.trackId));
     const result = planSequenceGains({
       entries: entries.map((entry) => ({
         entryId: entry.id,
         trackId: entry.trackId,
         gainDb: entry.gainDb,
         gainSource: entry.gainSource,
-        truePeakDb: truePeakByTrack.get(entry.trackId) ?? null,
+        truePeakDb: context.anchorByTrackId.get(entry.trackId)?.truePeakDb ?? null,
+        anchorLufs: context.anchorByTrackId.get(entry.trackId)?.lufs ?? null,
       })),
       joins: entries.slice(0, -1).map((outgoing, index) => {
         const incoming = entries[index + 1]!;
@@ -463,7 +463,7 @@ export class CatalogService {
               : null,
         };
       }),
-      seriesByTrackId,
+      seriesByTrackId: context.seriesByTrackId,
     });
     if (result.status !== "solved" || options.apply === false) {
       return { ...result, applied: false };
@@ -951,6 +951,42 @@ export class CatalogService {
   /** Shared planning pipeline: draft, validate, store. Both the normal
    *  history-resolving path and the replay path (frozen context from a
    *  referenced plan) feed into this. */
+  /**
+   * L04 planner integration: level-match anchor inputs (body value with
+   * integrated fallback — the same inputs buildEntries derives from) and
+   * the stored loudness series for the join-local constraints.
+   */
+  private sequenceGainContextFor(trackIds: ReadonlySet<string> | readonly string[]) {
+    const anchorByTrackId = new Map<string, { lufs: number | null; truePeakDb: number | null }>();
+    const seriesByTrackId = new Map<string, ProfileSeries>();
+    for (const trackId of trackIds) {
+      const track = this.repository.findById(trackId);
+      const timeline = track ? this.toTimeline(track) : null;
+      anchorByTrackId.set(trackId, {
+        lufs: timeline?.bodyShortTermLufs ?? timeline?.integratedLufs ?? null,
+        truePeakDb: timeline?.truePeakDb ?? null,
+      });
+      seriesByTrackId.set(trackId, this.analyses.getLoudness(trackId));
+    }
+    return { anchorByTrackId, seriesByTrackId };
+  }
+
+  /** L04: adjust a built plan's derived gains to meet the per-join
+   * loudness budgets (pins respected; unsatisfiable chains return the
+   * entries unchanged). Runs after candidate placement and after plan
+   * edits so the plan is chain-feasible before it is saved. */
+  applySequenceGainsToPlanEntries(
+    entries: ReadonlyArray<SetPlanEntry>,
+    targetBpm: number | null,
+  ): SetPlanEntry[] {
+    const context = this.sequenceGainContextFor(entries.map((entry) => entry.trackId));
+    return applySequenceGainsToEntries(entries, {
+      anchorByTrackId: context.anchorByTrackId,
+      seriesByTrackId: context.seriesByTrackId,
+      barMs: targetBpm != null && targetBpm > 0 ? (4 * 60_000) / targetBpm : null,
+    }).entries;
+  }
+
   private createSetPlanWithHistory(
     input: CreateSetPlanInput,
     varietyHistory: {
@@ -993,14 +1029,24 @@ export class CatalogService {
       },
     );
     const tracksById = new Map(allTracks.map((track) => [track.id, track]));
-    const validation = validateSetPlan(drafted.plan, tracksById, {
+    // L04: after candidate placement, adjust derived gains so the whole
+    // connected chain meets the per-join loudness budgets (pins
+    // respected; unknown anchors keep their level-match gains; an
+    // unsatisfiable chain keeps the level-match gains for the L06
+    // repair / review path to handle honestly).
+    const plannedEntries = this.applySequenceGainsToPlanEntries(
+      drafted.plan.entries,
+      drafted.plan.targetBpm,
+    );
+    const plannedPlan = { ...drafted.plan, entries: plannedEntries };
+    const validation = validateSetPlan(plannedPlan, tracksById, {
       artistRepeatSpacing: input.artistRepeatSpacing,
       audioEndMsByTrackId: this.audioEndMsByTrackId(),
       effectiveEnergyByTrackId: this.effectiveEnergyByTrackId(),
       keyConfidenceByTrackId: this.keyConfidenceByTrackId(),
       firstDropStartMsByTrackId: this.firstDropStartMsByTrackId(),
     });
-    const stored = this.setPlans.save(drafted.plan, drafted.explanation.seed, drafted.explanation);
+    const stored = this.setPlans.save(plannedPlan, drafted.explanation.seed, drafted.explanation);
     const quality = this.qualityFor(stored.plan, {
       validation,
       partial: drafted.partial,

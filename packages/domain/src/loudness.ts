@@ -315,8 +315,11 @@ export function solveSetGains(
  * blocking pin, peak bound, gain bound or local window is named.
  */
 
-/** The boost ceiling from the historical level-match headroom policy. */
-const SEQUENCE_BOOST_PEAK_CEILING_DB = BOOST_PEAK_CEILING_DB;
+/** The boost ceiling from the level-match headroom policy — aligned
+ * with production levelMatchGainDb (0 - truePeakDb) so the sequence
+ * solver and the per-entry deriver clamp identically; L01 keeps ONE
+ * resolved gain policy everywhere. */
+const SEQUENCE_BOOST_PEAK_CEILING_DB = 0;
 
 export type SequenceGainEntry = {
   id: string;
@@ -327,6 +330,12 @@ export type SequenceGainEntry = {
   truePeakDb: number | null;
   /** An explicit user pin: the interval collapses to this value. */
   pinnedGainDb?: number | null;
+  /** L04 planner integration: the gain the entry already carries. When
+   * the body level is unknown, the selection anchors HERE (keeps the
+   * current value) instead of the interval midpoint, so applying the
+   * solver to an existing plan never invents a new gain for unknown
+   * material. */
+  currentGainDb?: number | null;
 };
 
 export type SequenceGainJoin = {
@@ -552,10 +561,11 @@ export function solveSequenceGains(
         : (knownBodies[knownBodies.length / 2 - 1]! + knownBodies[knownBodies.length / 2]!) / 2;
   const g = new Array<number>(n);
   for (let i = 0; i < n; i += 1) {
+    const entry = entries[i]!;
     const anchor =
-      reference != null && entries[i]!.bodyLufs != null
-        ? reference - entries[i]!.bodyLufs!
-        : (lo[i]! + hi[i]!) / 2;
+      entry.bodyLufs != null && reference != null
+        ? reference - entry.bodyLufs
+        : (entry.currentGainDb ?? (lo[i]! + hi[i]!) / 2);
     g[i] = Math.min(hi[i]!, Math.max(lo[i]!, anchor));
   }
   const EPS = 1e-9;

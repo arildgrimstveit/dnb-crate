@@ -257,7 +257,7 @@ describe("L04 sequence constraint solver", () => {
     const gb = solved.gains[1]!;
     // The incoming deck is pinned at its peak cap; the outgoing deck
     // comes down (never above the -2.0 dB cap a body-match would use).
-    expect(gb.gainDb).toBeCloseTo(-3.4, 2);
+    expect(gb.gainDb).toBeCloseTo(-3.3, 2);
     expect(gb.atBound).toBe("max");
     expect(ga.gainDb).toBeLessThanOrEqual(-2.0 + 0.011);
     expect(ga.gainDb).toBeGreaterThanOrEqual(-6);
@@ -385,7 +385,7 @@ describe("L04 sequence constraint solver", () => {
 
   it("reports gains at bounds without exceeding them (no clipped solutions)", () => {
     // A high-crest-factor incoming: quiet body but a +2 dBTP peak, so
-    // boosts cap at -2.1 dB; the outgoing deck must come down to close
+    // boosts cap at -2.0 dB; the outgoing deck must come down to close
     // the step. The incoming gain lands AT its bound and never beyond.
     const solved = solveSequenceGains(
       [
@@ -395,9 +395,9 @@ describe("L04 sequence constraint solver", () => {
       [{ ungainedDifferenceLu: -4 }],
     );
     expect(solved.status).toBe("solved");
-    expect(solved.gains[1]!.gainDb).toBeCloseTo(-2.1, 2);
+    expect(solved.gains[1]!.gainDb).toBeCloseTo(-2.0, 2);
     expect(solved.gains[1]!.atBound).toBe("max");
-    expect(solved.gains[1]!.gainDb).toBeLessThanOrEqual(-2.1 + 0.011);
+    expect(solved.gains[1]!.gainDb).toBeLessThanOrEqual(-2.0 + 0.011);
     expect(Math.abs(solved.joins[0]!.predictedStepLu!)).toBeLessThanOrEqual(1.01);
     expect(solved.joins[0]!.withinBudget).toBe(true);
   });

@@ -71,7 +71,7 @@ describe("L04 gain-plan orchestration", () => {
     expect(join.withinBudget).toBe(true);
     expect(Math.abs(join.predictedStepLu!)).toBeLessThanOrEqual(1.01);
     const gains = new Map(result.gains.map((gain) => [gain.entryId, gain.gainDb]));
-    expect(gains.get("e2")).toBeCloseTo(-3.4, 2);
+    expect(gains.get("e2")).toBeCloseTo(-3.3, 2);
     expect(gains.get("e1")!).toBeLessThanOrEqual(-2.0 + 0.011);
   });
 

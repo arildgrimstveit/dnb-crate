@@ -605,7 +605,7 @@ function runSolverBoundaryCase(): CaseOutcome {
   const ok =
     solved.status === "solved" &&
     gainB != null &&
-    Math.abs(gainB - -3.4) < 0.05 &&
+    Math.abs(gainB - -3.3) < 0.05 &&
     solved.joins[0]?.withinBudget === true;
   return {
     id: "solver-boundary",

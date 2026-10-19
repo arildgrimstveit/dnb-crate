@@ -32,6 +32,11 @@ export type PlanEditingService = {
   effectiveEnergyByTrackId(): Map<string, number>;
   keyConfidenceByTrackId(): Map<string, number>;
   firstDropStartMsByTrackId(): Map<string, number>;
+  /** L04: re-solve the whole chain's derived gains after a rebuild. */
+  applySequenceGainsToPlanEntries(
+    entries: ReadonlyArray<SetPlanEntry>,
+    targetBpm: number | null,
+  ): SetPlanEntry[];
   qualityFor(
     plan: SetPlanV1,
     options: {
@@ -511,11 +516,14 @@ export function applySetPlanUpdate(
     }
     return track;
   });
-  const rebuilt = buildEntries(
-    orderedTracks.map((track) => ({ ...track, analysis: service.toTimeline(track) })),
-    undefined,
-    new Map(entries.map((entry) => [entry.trackId, entry])),
-    { targetBpm: stored.plan.targetBpm, recall: service.recipeLookupFor(stored.plan) },
+  const rebuilt = service.applySequenceGainsToPlanEntries(
+    buildEntries(
+      orderedTracks.map((track) => ({ ...track, analysis: service.toTimeline(track) })),
+      undefined,
+      new Map(entries.map((entry) => [entry.trackId, entry])),
+      { targetBpm: stored.plan.targetBpm, recall: service.recipeLookupFor(stored.plan) },
+    ),
+    stored.plan.targetBpm,
   );
   const plan: SetPlanV1 = {
     ...stored.plan,
@@ -595,32 +603,30 @@ export function cloneSetPlanInto(
   });
   const now = new Date().toISOString();
   const entries = input.replan
-    ? buildEntries(
-        orderedTracks.map((track) => ({ ...track, analysis: service.toTimeline(track) })),
-        undefined,
-        // L01: only deliberate PINS survive a replan, with their
-        // provenance; every derived (and every legacy unmarked) gain
-        // re-derives under the current policy. The old rule forwarded any
-        // nonzero stored gain — raw manual edits became indistinguishable
-        // from planner decisions.
-        new Map(
-          ordered
-            .filter((entry) => entry.gainSource === "pinned")
-            .map((entry) => [
-              entry.trackId,
-              {
-                gainDb: entry.gainDb,
-                gainSource: "pinned" as const,
-                gainTrackId: entry.gainTrackId ?? entry.trackId,
-                gainPolicy: entry.gainPolicy ?? LEVEL_MATCH_GAIN_POLICY_VERSION,
-              },
-            ]),
+    ? service.applySequenceGainsToPlanEntries(
+        buildEntries(
+          orderedTracks.map((track) => ({ ...track, analysis: service.toTimeline(track) })),
+          undefined,
+          new Map(
+            ordered
+              .filter((entry) => entry.gainSource === "pinned")
+              .map((entry) => [
+                entry.trackId,
+                {
+                  gainDb: entry.gainDb,
+                  gainSource: "pinned" as const,
+                  gainTrackId: entry.gainTrackId ?? entry.trackId,
+                  gainPolicy: entry.gainPolicy ?? LEVEL_MATCH_GAIN_POLICY_VERSION,
+                },
+              ]),
+          ),
+          {
+            dropAnchored: true,
+            targetBpm: stored.plan.targetBpm,
+            recall: service.recipeLookupFor(stored.plan),
+          },
         ),
-        {
-          dropAnchored: true,
-          targetBpm: stored.plan.targetBpm,
-          recall: service.recipeLookupFor(stored.plan),
-        },
+        stored.plan.targetBpm,
       )
     : ordered.map((entry) => ({
         ...entry,

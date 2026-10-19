@@ -4641,3 +4641,107 @@ describe("L01 gain provenance (19 October incident)", () => {
     }
   });
 });
+
+describe("L04 sequence solver in plan creation (19 October incident)", () => {
+  function storeConstantSeries(
+    catalog: ReturnType<typeof runtime>,
+    trackId: string,
+    lufs: number,
+  ): void {
+    const hopMs = 100;
+    const frames = 1_500; // 150 s of source
+    const values: number[] = Array.from({ length: frames }, () => lufs);
+    catalog.analyses.saveLoudness(trackId, {
+      hopMs,
+      sourceIdentity: "ebur128/peak=true@test",
+      shortTermLufs: values,
+      momentaryLufs: values.map(() => null),
+      coverage: 1,
+      medianShortTermLufs: lufs,
+      p10ShortTermLufs: lufs,
+      p90ShortTermLufs: lufs,
+      integratedLufs: lufs,
+      truePeakDb: -3,
+      contentHash: `${trackId}-hash`,
+      firstFrameMs: 0,
+      sourceDurationMs: frames * hopMs,
+      meterVersion: "test",
+      measuredAt: new Date(0).toISOString(),
+    });
+  }
+
+  it("adjusts derived gains after candidate placement to meet the join budget", () => {
+    // Both tracks store equal INTEGRATED summaries (-10 LUFS), so the
+    // legacy level-match derives 0/0 — but their stored SERIES show the
+    // incoming plays 4 LU quieter locally. The old policy shipped a
+    // -4 LU handover; the sequence solver closes it to within the
+    // budget as part of plan creation.
+    const catalog = runtime();
+    const a = seedTrack(catalog, {
+      title: "Loud local",
+      artist: "A",
+      bpm: 174,
+      camelot: "11A",
+      energy: 6,
+    });
+    const b = seedTrack(catalog, {
+      title: "Quiet local",
+      artist: "B",
+      bpm: 174,
+      camelot: "12A",
+      energy: 6,
+    });
+    stubDescriptors(catalog, a, { energy: 0.7 }, { bpm: 174, integratedLufs: -10 });
+    stubDescriptors(catalog, b, { energy: 0.7 }, { bpm: 174, integratedLufs: -10 });
+    storeConstantSeries(catalog, a, -10);
+    storeConstantSeries(catalog, b, -14);
+    const created = createPlan(catalog, {
+      name: "Chain solved",
+      targetDurationMs: 240_000,
+      startTrackId: a,
+      endTrackId: b,
+      seed: 1,
+    });
+    const gains = created.plan.entries.map((entry) => entry.gainDb);
+    // NOT the naive 0/0: the chain moved.
+    expect(gains[0]).toBeLessThan(0);
+    expect(gains[1]).toBeGreaterThan(0);
+    // Predicted step over the stored series stays inside the budget.
+    const step = -14 + gains[1]! - (-10 + gains[0]!);
+    expect(Math.abs(step)).toBeLessThanOrEqual(2.01);
+    for (const entry of created.plan.entries) {
+      expect(entry.gainSource).toBe("derived");
+      expect(entry.gainPolicy).toBe(1);
+    }
+  });
+
+  it("keeps unknown-evidence plans byte-identical to the level-match derivation", () => {
+    // No stored series: the solver must not invent anchors — the created
+    // plan's gains equal the plain level-match values (0/0 here).
+    const catalog = runtime();
+    const a = seedTrack(catalog, {
+      title: "Plain A",
+      artist: "A",
+      bpm: 174,
+      camelot: "11A",
+      energy: 6,
+    });
+    const b = seedTrack(catalog, {
+      title: "Plain B",
+      artist: "B",
+      bpm: 174,
+      camelot: "12A",
+      energy: 6,
+    });
+    stubDescriptors(catalog, a, { energy: 0.7 }, { bpm: 174, integratedLufs: -10 });
+    stubDescriptors(catalog, b, { energy: 0.7 }, { bpm: 174, integratedLufs: -10 });
+    const created = createPlan(catalog, {
+      name: "No series",
+      targetDurationMs: 240_000,
+      startTrackId: a,
+      endTrackId: b,
+      seed: 1,
+    });
+    expect(created.plan.entries.map((entry) => entry.gainDb)).toEqual([0, 0]);
+  });
+});
