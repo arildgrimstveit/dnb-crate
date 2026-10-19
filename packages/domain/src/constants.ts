@@ -199,6 +199,29 @@ export const RENDER_CHECK_AUDIO_REVIEW_MS = 40;
  * many valid energy-arc transitions once the energy descriptor spread opened
  * up. The planner's joinLevel scoring still penalizes gaps at 1/3 falloff. */
 export const RENDER_CHECK_LEVEL_STEP_FAIL_LU = 5;
+/**
+ * L00 (19 October loudness investigation): the loudness-continuity budget
+ * for automatic verification of an ordinary handover. Product aim is 1 LU;
+ * a measured endpoint discontinuity above the 2 LU budget blocks
+ * "verified" (repair/review); above 3 LU is a severe failure. These are
+ * the proposed conservative starting values from the incident handoff, to
+ * be validated with matched-volume listening — do not silently enlarge
+ * them because a library or gain bound makes them difficult to meet.
+ * The whole-track planned gate above stays as a legacy diagnostic; the
+ * measured budget below is the containment until L05's full profile.
+ */
+export const LOUDNESS_STEP_AIM_LU = 1;
+export const LOUDNESS_STEP_VERIFY_BUDGET_LU = 2;
+export const LOUDNESS_STEP_SEVERE_LU = 3;
+/**
+ * Identity of the loudness measurement policy behind render-check
+ * verdicts, recorded on check results independently from
+ * RENDERER_VERSION: a renderer bump must not masquerade as (nor hide) a
+ * measurement-policy change, and a future policy change must invalidate
+ * cached verdicts without touching the renderer (L00 now, L05 later).
+ * Bump this whenever the verdict logic or metric changes.
+ */
+export const LOUDNESS_MEASUREMENT_POLICY_ID = "endpoint-step-v1";
 export const LEVEL_MATCH_GAIN_MIN_DB = -6;
 export const LEVEL_MATCH_GAIN_MAX_DB = 3;
 export const RENDER_JOB_LIST_LIMIT_MAX = 50;

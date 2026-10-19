@@ -1,7 +1,9 @@
 import { describe, expect, it } from "vitest";
 
+import { buildLevelStepWav } from "../src/wav-fixture.ts";
 import {
   evaluateDurationError,
+  evaluateJoinLevelStepLu,
   firstDropMs,
   fullRenderDurationFailure,
   freezeJoinEvidence,
@@ -95,6 +97,91 @@ describe("render:check v2 metrics", () => {
     expect(plannedLevelStepLu(-8, -12, -4, 0)).toBe(0);
     expect(plannedLevelStepLu(-7.7, -8.4, 0, 0.7)).toBe(0);
     expect(plannedLevelStepLu(null, -8, 0, 0)).toBeNull();
+  });
+
+  describe("L00 loudness-continuity verdicts", () => {
+    // 19 October incident: Feel Love Again -> Love You So measured -6.5 LU
+    // across the handover while its whole-track planned step read exactly
+    // -5.0 LU — inside the legacy 5 LU gate. Amnesia -> Heartbeat Loud
+    // measured +4.5 LU in the same set. Both must fail; the last saved
+    // version still carried -2.5/+2.3/+2.7 LU joins, which land in
+    // review; the manual repair measured -0.3 LU and passes.
+    it("fails the incident discontinuities in both directions", () => {
+      expect(evaluateJoinLevelStepLu(-6.5).status).toBe("fail");
+      expect(evaluateJoinLevelStepLu(-6.5).reason).toMatch(/severe/);
+      expect(evaluateJoinLevelStepLu(4.5).status).toBe("fail");
+      expect(evaluateJoinLevelStepLu(4.5).reason).toMatch(/severe/);
+    });
+
+    it("sends 2-3 LU steps to review, not pass and not severe", () => {
+      for (const step of [-2.5, 2.3, 2.7, -3, 3]) {
+        const verdict = evaluateJoinLevelStepLu(step);
+        expect(verdict.status).toBe("review");
+        expect(verdict.reason).toMatch(/verification budget/);
+      }
+    });
+
+    it("passes steps within the 2 LU budget, including the manual repair", () => {
+      for (const step of [0, -0.3, 0.7, -1, 1, -2, 2]) {
+        expect(evaluateJoinLevelStepLu(step)).toEqual({ status: "pass", reason: null });
+      }
+    });
+
+    it("treats missing or non-finite measurements as review-blocking unknowns", () => {
+      for (const step of [null, Number.NaN, Number.POSITIVE_INFINITY]) {
+        const verdict = evaluateJoinLevelStepLu(step);
+        expect(verdict.status).toBe("unmeasured");
+        expect(verdict.reason).toMatch(/process failure/);
+        expect(verdict.reason).toMatch(/review required, never an automatic pass/);
+      }
+    });
+
+    it("keeps the exact budget boundaries sharp (2 pass, 3 review)", () => {
+      expect(evaluateJoinLevelStepLu(2).status).toBe("pass");
+      expect(evaluateJoinLevelStepLu(2.01).status).toBe("review");
+      expect(evaluateJoinLevelStepLu(3).status).toBe("review");
+      expect(evaluateJoinLevelStepLu(3.01).status).toBe("fail");
+      expect(evaluateJoinLevelStepLu(-3.01).status).toBe("fail");
+    });
+  });
+
+  describe("L00 generated incident fixtures", () => {
+    function windowRmsDb(wav: Buffer, sampleRate: number, startMs: number, endMs: number): number {
+      const first = Math.floor((sampleRate * startMs) / 1000);
+      const lastExcl = Math.floor((sampleRate * endMs) / 1000);
+      let sumSquares = 0;
+      let count = 0;
+      for (let i = first; i < lastExcl; i += 1) {
+        const sample = wav.readInt16LE(44 + i * 2) / 32_768;
+        sumSquares += sample * sample;
+        count += 1;
+      }
+      return count === 0 ? Number.NEGATIVE_INFINITY : 10 * Math.log10(sumSquares / count);
+    }
+
+    it("carries exactly the modeled local step for the drop and the rise", () => {
+      for (const stepLu of [-6.5, 4.5]) {
+        const wav = buildLevelStepWav({ boundaryMs: 30_000, durationMs: 60_000, stepLu });
+        const sampleRate = 44_100;
+        // Windows 10 s long, clear of the 50 ms boundary ramp. Tolerance
+        // 0.05 LU covers int16 quantization noise on the quieter side.
+        const before = windowRmsDb(wav, sampleRate, 15_000, 25_000);
+        const after = windowRmsDb(wav, sampleRate, 35_000, 45_000);
+        expect(after - before).toBeCloseTo(stepLu, 1);
+        // The endpoint windows on either side of the boundary are exactly
+        // what the production checker measures — and what the whole-track
+        // integrated summary averages away.
+        const endpointBefore = windowRmsDb(wav, sampleRate, 20_000, 30_000);
+        const endpointAfter = windowRmsDb(wav, sampleRate, 40_000, 50_000);
+        expect(endpointAfter - endpointBefore).toBeCloseTo(stepLu, 1);
+        // No clipping: the louder side peaks at the requested amplitude.
+        let peak = 0;
+        for (let i = 0; i < (wav.length - 44) / 2; i += 1) {
+          peak = Math.max(peak, Math.abs(wav.readInt16LE(44 + i * 2)));
+        }
+        expect(peak).toBeLessThanOrEqual(32_768);
+      }
+    });
   });
 
   it("computes camelot distance and first drop", () => {

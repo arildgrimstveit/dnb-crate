@@ -1,5 +1,7 @@
 import { parseEbur128, type ProcessRunner } from "@dnb-crate/audio-renderer";
 import {
+  LOUDNESS_STEP_SEVERE_LU,
+  LOUDNESS_STEP_VERIFY_BUDGET_LU,
   RENDER_DURATION_TOLERANCE_MS,
   camelotDistance as camelotWheelDistance,
   finiteNumber,
@@ -298,6 +300,49 @@ export function plannedLevelStepLu(
   return Number(
     (incomingLufs + (incomingGainDb ?? 0) - (outgoingLufs + (outgoingGainDb ?? 0))).toFixed(2),
   );
+}
+
+export type JoinLevelStepVerdict = {
+  status: "pass" | "review" | "fail" | "unmeasured";
+  reason: string | null;
+};
+
+/**
+ * L00 (19 October loudness investigation): verdict for one join's
+ * MEASURED endpoint level step under the loudness-continuity policy —
+ * at most 2 LU for automatic verification, above 3 LU severe, in either
+ * direction. This is the containment gate the reported incident
+ * (-6.5 LU) and its opener (+4.5 LU) escaped while their whole-track
+ * planned arithmetic passed the legacy 5 LU gate. A missing or invalid
+ * measurement is "unmeasured" — treated exactly like review: it can
+ * never become an automatic pass, and the reason names the process
+ * failure. Thresholds come from the incident handoff and must not be
+ * loosened to make a fixture green; L05 replaces the endpoint metric
+ * with the complete beat/phrase-aware profile.
+ */
+export function evaluateJoinLevelStepLu(measuredStepLu: number | null): JoinLevelStepVerdict {
+  if (measuredStepLu == null || !Number.isFinite(measuredStepLu)) {
+    return {
+      status: "unmeasured",
+      reason:
+        "level step unmeasured: endpoint measurement missing or invalid (process failure); review required, never an automatic pass",
+    };
+  }
+  const magnitude = Math.abs(measuredStepLu);
+  const signed = `${measuredStepLu > 0 ? "+" : ""}${measuredStepLu.toFixed(2)}`;
+  if (magnitude > LOUDNESS_STEP_SEVERE_LU) {
+    return {
+      status: "fail",
+      reason: `measured level step ${signed} LU is a severe loudness discontinuity (above ${LOUDNESS_STEP_SEVERE_LU} LU)`,
+    };
+  }
+  if (magnitude > LOUDNESS_STEP_VERIFY_BUDGET_LU) {
+    return {
+      status: "review",
+      reason: `measured level step ${signed} LU exceeds the ${LOUDNESS_STEP_VERIFY_BUDGET_LU} LU verification budget (repair or review required)`,
+    };
+  }
+  return { status: "pass", reason: null };
 }
 
 export function joinCamelotDistance(

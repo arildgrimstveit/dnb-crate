@@ -40,6 +40,16 @@ function inputPathFromArgs(args: string[]): string | null {
   return args[index + 1] ?? null;
 }
 
+/** Seconds from a leading `-ss <value>` (input seek), null when absent. */
+function seekSecFromArgs(args: string[]): number | null {
+  const index = args.indexOf("-ss");
+  if (index < 0) {
+    return null;
+  }
+  const value = Number(args[index + 1]);
+  return Number.isFinite(value) ? value : null;
+}
+
 function lastOutputPath(args: string[]): string | null {
   const last = args.at(-1);
   if (!last || last === "-" || last.startsWith("-")) {
@@ -63,7 +73,15 @@ export function createFakeFfmpegRunner(
     probeDurationSec?: number;
     eburIntegratedLufs?: number | null;
     eburTruePeakDb?: number | null;
-    eburForInput?: (inputPath: string) =>
+    /** L00: optional per-input override, now also receiving the input-seek
+     * offset (`-ss` seconds, null when the run measures the whole file).
+     * Lets tests script DIFFERENT integrated values for windows on either
+     * side of a join boundary on the same master — the shape of the 19
+     * October incident (-14.3 LUFS before, -20.8 LUFS after). */
+    eburForInput?: (
+      inputPath: string,
+      seekSec: number | null,
+    ) =>
       | {
           integratedLufs?: number | null;
           truePeakDb?: number | null;
@@ -204,7 +222,9 @@ export function createFakeFfmpegRunner(
       }
       if (isEbur) {
         const input = inputPathFromArgs(request.args);
-        const override = input ? options.eburForInput?.(input) : undefined;
+        const override = input
+          ? options.eburForInput?.(input, seekSecFromArgs(request.args))
+          : undefined;
         if (override === null) {
           request.onStderr?.("");
           return { exitCode: 0, signal: null, stdout: "", stderr: "" };

@@ -14,6 +14,10 @@ import {
   DEFAULT_RENDER_WORKER_LIMIT,
   DEFAULT_TRUE_PEAK_CEILING_DB,
   DomainError,
+  LOUDNESS_MEASUREMENT_POLICY_ID,
+  LOUDNESS_STEP_AIM_LU,
+  LOUDNESS_STEP_SEVERE_LU,
+  LOUDNESS_STEP_VERIFY_BUDGET_LU,
   MIN_ANALYSIS_CONFIDENCE,
   RENDER_CHECK_LEVEL_STEP_FAIL_LU,
   RENDER_CHECK_RESIDUAL_FAIL_MS,
@@ -84,6 +88,7 @@ import { assertFrozenAudioIdentity, hashRubberbandCli } from "./engine-identity.
 import { runSourceDeckProbes } from "./deck-probe.ts";
 import {
   evaluateDurationError,
+  evaluateJoinLevelStepLu,
   firstDropMs,
   freezeJoinEvidence,
   fullRenderDurationFailure,
@@ -176,10 +181,20 @@ export type RenderCheckJoin = {
      * ("verified") or the verification outcome when they could not be. */
     sourceIdentity: "verified" | "mismatch" | "no-frozen-hash" | "unreadable";
   } | null;
-  /** Level step from the planned (frozen) LUFS and applied gains. */
+  /** Level step from the planned (frozen) LUFS and applied gains. Legacy
+   * diagnostic under L00: the incident passed this whole-track gate while
+   * measuring -6.5 LU locally, so it no longer establishes verification
+   * on its own (kept for containment and reporting). */
   plannedLevelStepLu: number | null;
   /** Measured level step across the overlap from the rendered master. */
   levelStepLu: number | null;
+  /** L00 loudness-continuity verdict for `levelStepLu`: pass requires the
+   * measured endpoint step within the 2 LU budget. "review" (2-3 LU) and
+   * "unmeasured" (missing/invalid measurement) both block automatic
+   * verification; "fail" (> 3 LU) is a severe discontinuity. */
+  levelStepStatus: "pass" | "review" | "fail" | "unmeasured";
+  /** Null on pass; otherwise the budget breach or process-failure reason. */
+  levelStepReason: string | null;
   lowOverlapSec: number | null;
   outgoingRate: number;
   incomingRate: number;
@@ -203,6 +218,20 @@ export type RenderCheckResult = {
   failures: string[];
   warnings: string[];
   ok: boolean;
+  /** L00: identity of the loudness measurement policy behind
+   * `levelStepStatus` — recorded independently from the renderer version
+   * so verdict provenance survives renderer bumps and a policy change
+   * invalidates cached verdicts on its own. */
+  measurementPolicy: string;
+  /** L00 loudness-continuity gate summary: thresholds in force and the
+   * joins whose measured level step blocks automatic verification. */
+  levelCheck: {
+    policy: string;
+    aimLu: number;
+    verifyBudgetLu: number;
+    severeLu: number;
+    blockedJoinOrders: number[];
+  };
   /** R6 scope statement: the deck verifier decodes the CATALOG SOURCE FILES
    * behind each deck (kick-band onsets against the stored grids). It does
    * not inspect the renderer's Rubber Band output, join-only rate regions,
@@ -902,6 +931,12 @@ export class RenderCoordinator {
           );
       const overlapAtMs =
         overlap > 0 ? Math.round(outgoing.timelineStartMs + outgoingPlayable - overlap) : null;
+      // L00: every ordinary handover gets an endpoint level measurement —
+      // blending joins across their overlap, sequential (zero-overlap)
+      // joins across their cut point. `overlapAtMs` above stays null for
+      // sequential joins (its existing consumers treat it as an overlap
+      // position), so the measurement boundary is computed separately.
+      const joinBoundaryMs = Math.round(outgoing.timelineStartMs + outgoingPlayable - overlap);
       const outOverlapStart =
         outgoing.sourceEndMs - outputToSourceMs(overlap, outgoing.playbackRate);
       // Manifest coordinates are PLACED coordinates: the renderer bakes the
@@ -933,17 +968,15 @@ export class RenderCoordinator {
           : overlap > 0
             ? 0
             : null;
-      const levelStepLu =
-        overlapAtMs != null
-          ? await measureLevelStepLu(
-              runner,
-              binaries.ffmpegPath,
-              outputPath,
-              overlapAtMs,
-              durationMs,
-              overlap,
-            )
-          : null;
+      const levelStepLu = await measureLevelStepLu(
+        runner,
+        binaries.ffmpegPath,
+        outputPath,
+        joinBoundaryMs,
+        durationMs,
+        overlap,
+      );
+      const levelVerdict = evaluateJoinLevelStepLu(levelStepLu);
       joins.push({
         order: i,
         outgoingTitle: outTrack?.title ?? outgoing.trackId,
@@ -983,6 +1016,8 @@ export class RenderCoordinator {
           incoming.gainDb,
         ),
         levelStepLu,
+        levelStepStatus: levelVerdict.status,
+        levelStepReason: levelVerdict.reason,
         lowOverlapSec,
         outgoingRate: outgoing.playbackRate,
         incomingRate: incoming.playbackRate,
@@ -1114,6 +1149,19 @@ export class RenderCoordinator {
       }
       return false;
     });
+    // L00: the MEASURED endpoint level step gates verification. The legacy
+    // planned (whole-track) gate above stays as a diagnostic/containment,
+    // but the reported incident measured -6.5 LU while its planned
+    // arithmetic read exactly -5.0 LU — inside the old gate. Severe joins
+    // (> 3 LU) fail; review-band (2-3 LU) and unmeasured joins block
+    // automatic verification the same way: an unknown is never a pass.
+    const levelSevereJoins = joins.filter((join) => join.levelStepStatus === "fail");
+    const levelReviewJoins = joins.filter(
+      (join) => join.levelStepStatus === "review" || join.levelStepStatus === "unmeasured",
+    );
+    const levelCheckBlockedOrders = [...levelSevereJoins, ...levelReviewJoins]
+      .map((join) => join.order)
+      .sort((a, b) => a - b);
     const failures = [
       ...interiorSilence.map((span) => `interior silence ${span.startMs}-${span.endMs}`),
       ...joins
@@ -1121,6 +1169,8 @@ export class RenderCoordinator {
         .map((join) => `join ${join.order} window in silence`),
       ...(residualFail ? ["stored-grid residual above 40 ms"] : []),
       ...(levelFail ? [`planned LUFS step above ${RENDER_CHECK_LEVEL_STEP_FAIL_LU} LU`] : []),
+      ...levelSevereJoins.map((join) => `join ${join.order} ${join.levelStepReason}`),
+      ...levelReviewJoins.map((join) => `join ${join.order} ${join.levelStepReason}`),
       ...(duration.status === "fail" ? [`output/plan duration error ${duration.errorMs} ms`] : []),
     ];
     const warningList = [
@@ -1162,11 +1212,20 @@ export class RenderCoordinator {
       joins,
       failures,
       warnings: warningList,
+      measurementPolicy: LOUDNESS_MEASUREMENT_POLICY_ID,
+      levelCheck: {
+        policy: LOUDNESS_MEASUREMENT_POLICY_ID,
+        aimLu: LOUDNESS_STEP_AIM_LU,
+        verifyBudgetLu: LOUDNESS_STEP_VERIFY_BUDGET_LU,
+        severeLu: LOUDNESS_STEP_SEVERE_LU,
+        blockedJoinOrders: levelCheckBlockedOrders,
+      },
       ok:
         interiorSilence.length === 0 &&
         joins.every((join) => !join.windowInSilence) &&
         !residualFail &&
         !levelFail &&
+        levelCheckBlockedOrders.length === 0 &&
         duration.status !== "fail",
       audioVerification: {
         mode: audioMode,

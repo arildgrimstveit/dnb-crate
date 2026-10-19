@@ -547,6 +547,23 @@ export class MixWorkflowCoordinator {
           )
         : false;
       const verified = check.ok && masterValid && listenValid;
+      // L00: name the loudness-continuity block specifically — the generic
+      // OUTPUT_CHECK_FAILED below says "checks failed" without telling the
+      // user a measured level jump (or a missing measurement) was the
+      // reason the mix is not verified.
+      const levelBlocked = check.joins.filter((join) => join.levelStepStatus !== "pass");
+      if (levelBlocked.length > 0) {
+        row.issues.push(
+          this.issue(
+            "LOUDNESS_STEP_UNVERIFIED",
+            "check",
+            `${levelBlocked.length} join(s) failed loudness-continuity verification under policy ${check.measurementPolicy}: ${levelBlocked
+              .map((join) => `join ${join.order} ${join.levelStepReason}`)
+              .join("; ")}.`,
+            "Inspect render:check. Adjust gains or windows for the failing joins (or replace the track), then re-render; an unmeasured join needs fresh level evidence, not a pass.",
+          ),
+        );
+      }
       if (job.warnings.length || check.warnings.length)
         row.issues.push({
           ...this.issue(

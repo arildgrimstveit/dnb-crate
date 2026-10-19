@@ -10,6 +10,7 @@ import {
   AUDIO_ENGINE_ID,
   DSP_ANALYZER_NAME,
   DSP_ANALYZER_VERSION,
+  LOUDNESS_MEASUREMENT_POLICY_ID,
   RENDERER_VERSION,
 } from "@dnb-crate/domain";
 import { createFakeFfmpegRunner, ProcessRunError, sha256Json } from "@dnb-crate/audio-renderer";
@@ -2077,6 +2078,271 @@ describe("render jobs", () => {
     await expect(
       access(path.join(root, "output", "renders", "fixture-mix.flac")),
     ).rejects.toThrow();
+  });
+});
+
+describe("L00 loudness-continuity delivery guard (19 October incident)", () => {
+  // The reported handover measured -14.3 LUFS over the 10 s before the
+  // blend and -20.8 LUFS over the 10 s after it (-6.5 LU) while its
+  // whole-track planned arithmetic read exactly -5.0 LU — inside the
+  // legacy 5 LU gate. The opener rose +4.5 LU in the same set. These
+  // tests script the fake meter with the SAME two endpoint windows the
+  // production checker measures, so the guard is exercised through the
+  // real checkRender path.
+
+  function incidentRunner(measurements: () => { before: number; after: number } | null) {
+    return createFakeFfmpegRunner({
+      // Two 30 s tracks with a 1 s blend -> 59 s master; the endpoint
+      // windows land at -ss 19 (before) and -ss 30 (after the overlap).
+      probeDurationSec: 59,
+      eburForInput: (inputPath, seekSec) => {
+        const input = inputPath.replaceAll("\\", "/");
+        if (seekSec == null || !input.includes("/renders/") || !input.endsWith(".flac")) {
+          return undefined;
+        }
+        const scripted = measurements();
+        if (scripted === null) {
+          // Meter produced no usable summary: the honest unknown.
+          return { integratedLufs: null, truePeakDb: null };
+        }
+        return seekSec < 25
+          ? { integratedLufs: scripted.before, truePeakDb: -1 }
+          : { integratedLufs: scripted.after, truePeakDb: -1 };
+      },
+    });
+  }
+
+  function saveIncidentPlan(
+    catalog: ReturnType<typeof createCatalogRuntime>,
+    startId: string,
+    endId: string,
+    gains: { outgoingGainDb: number; incomingGainDb: number },
+  ): SetPlanV1 {
+    const start = catalog.repository.findById(startId)!;
+    const end = catalog.repository.findById(endId)!;
+    const plan: SetPlanV1 = {
+      schemaVersion: 1,
+      id: crypto.randomUUID(),
+      name: "Incident fixture mix",
+      targetDurationMs: 59_000,
+      targetBpm: 174,
+      requestedArc: [
+        { atFraction: 0, targetEnergy: 3 },
+        { atFraction: 1, targetEnergy: 6 },
+      ],
+      entries: [
+        {
+          id: crypto.randomUUID(),
+          trackId: start.id,
+          order: 0,
+          sourceStartMs: 0,
+          sourceEndMs: start.durationMs,
+          timelineStartMs: 0,
+          playbackRate: 1,
+          gainDb: gains.outgoingGainDb,
+          transitionToNext: {
+            id: crypto.randomUUID(),
+            type: "crossfade",
+            durationMs: 1000,
+            outgoingCuePointId: null,
+            incomingCuePointId: null,
+            parameters: { purpose: "incident-fixture" },
+          },
+        },
+        {
+          id: crypto.randomUUID(),
+          trackId: end.id,
+          order: 1,
+          sourceStartMs: 0,
+          sourceEndMs: end.durationMs,
+          timelineStartMs: start.durationMs - 1000,
+          playbackRate: 1,
+          gainDb: gains.incomingGainDb,
+          transitionToNext: null,
+        },
+      ],
+      createdAt: new Date().toISOString(),
+      updatedAt: new Date().toISOString(),
+    };
+    catalog.setPlans.save(plan, 1, {
+      seed: 1,
+      selected: [],
+      rejected: [],
+      harmonicCoverage: { knownJoins: 0, totalJoins: 0 },
+    });
+    return plan;
+  }
+
+  async function renderIncident(
+    gains: { outgoingGainDb: number; incomingGainDb: number },
+    measurements: { before: number; after: number } | null,
+  ) {
+    const root = path.join(
+      os.tmpdir(),
+      `dnb-l00-${process.pid}-${Date.now()}-${Math.random().toString(16).slice(2)}`,
+    );
+    const library = path.join(root, "library");
+    await mkdir(library, { recursive: true });
+    let scripted = measurements;
+    const catalog = createCatalogRuntime(testConfig(root), undefined, {
+      processRunner: incidentRunner(() => scripted),
+    });
+    cleanups.push(async () => {
+      await catalog.close();
+      await rm(root, { recursive: true, force: true });
+    });
+    await writeSineWav(path.join(library, "alpha.wav"), {
+      title: "Alpha",
+      artist: "A",
+      durationMs: 30_000,
+    });
+    await writeSineWav(path.join(library, "bravo.wav"), {
+      title: "Bravo",
+      artist: "B",
+      durationMs: 30_000,
+    });
+    await catalog.service.scanLibrary();
+    const tracks = catalog.service.searchTracks({ limit: 50 }).tracks;
+    // Whole-track summaries the planned gate reads: the fake meter's
+    // default -14.2 LUFS for BOTH tracks, so the planned step is purely
+    // the gain difference — exactly the incident's passing arithmetic.
+    for (const track of tracks) {
+      catalog.analyses.upsert({
+        trackId: track.id,
+        analyzerName: DSP_ANALYZER_NAME,
+        analyzerVersion: DSP_ANALYZER_VERSION,
+        bpm: 174,
+        bpmConfidence: 0.9,
+        bpmRaw: 174,
+        beatTimesMs: Array.from({ length: 64 }, (_, i) => i * 345),
+        downbeatTimesMs: [0, 1380],
+        gridRejected: false,
+        gridRejectionReason: null,
+        musicalKey: "Fm",
+        keyConfidence: 0.7,
+        keyMode: "minor",
+        camelotKey: "4A",
+        tempoStability: 0.8,
+        downbeatConfidence: 0.8,
+        integratedLufs: -14.2,
+        truePeakDb: -1.2,
+        lowBandEnergy: null,
+        midBandEnergy: null,
+        highBandEnergy: null,
+        waveformSummary: null,
+        beatAnchorMs: null,
+        // The frozen snapshot carries loudness through the descriptors
+        // payload — that is where the manifest's planned LUFS come from.
+        descriptors: {
+          integratedLufs: -14.2,
+          shortTermRmsDbfsMean: -15,
+          shortTermRmsDbfsMax: -12,
+          truePeakDb: -1.2,
+          subBassRatio: 0.3,
+          brightness: 0.4,
+          onsetDensity: 2,
+          dynamicRange: 0.4,
+          dropIntensity: 0.5,
+          suggestedEnergy: 4,
+          waveformSummary: [],
+          lowBandEnergy: null,
+          midBandEnergy: null,
+          highBandEnergy: null,
+        },
+        engineRuntimeMs: 1,
+        analyzedAt: new Date().toISOString(),
+        suggestedCues: [],
+        sections: [],
+      });
+    }
+    const plan = saveIncidentPlan(
+      catalog,
+      tracks.find((track) => track.title === "Alpha")!.id,
+      tracks.find((track) => track.title === "Bravo")!.id,
+      gains,
+    );
+    const started = await catalog.service.startSetRender({ setPlanId: plan.id });
+    const done = await catalog.service.waitForRenderJob(started.job.id, 20_000);
+    expect(done.status).toBe("succeeded");
+    scripted = measurements;
+    const checked = await catalog.service.checkRender(done.id);
+    return { checked, manifest: catalog.service.getRenderManifest(done.id) };
+  }
+
+  it("rejects the -6.5 LU incident drop that passes the planned 5 LU gate", async () => {
+    // Planned arithmetic: both sources store -14.2 LUFS; gains 0 / -5.0 ->
+    // planned step exactly -5.0, which the legacy gate (> 5) accepts.
+    const { checked } = await renderIncident(
+      { outgoingGainDb: 0, incomingGainDb: -5.0 },
+      { before: -14.3, after: -20.8 },
+    );
+    const join = checked.joins[0]!;
+    expect(join.plannedLevelStepLu).toBe(-5);
+    expect(join.levelStepLu).toBe(-6.5);
+    expect(join.levelStepStatus).toBe("fail");
+    expect(join.levelStepReason).toMatch(/severe loudness discontinuity/);
+    expect(checked.levelCheck.blockedJoinOrders).toEqual([0]);
+    expect(checked.ok).toBe(false);
+    expect(checked.failures.join("\n")).toMatch(/join 0 .*severe/);
+    // The measurement policy is recorded independently from the renderer.
+    expect(checked.measurementPolicy).toBe(LOUDNESS_MEASUREMENT_POLICY_ID);
+    expect(checked.levelCheck.policy).toBe(LOUDNESS_MEASUREMENT_POLICY_ID);
+    expect(checked.measurementPolicy).not.toBe(RENDERER_VERSION);
+    expect(checked.levelCheck.verifyBudgetLu).toBe(2);
+    expect(checked.levelCheck.severeLu).toBe(3);
+  });
+
+  it("rejects the +4.5 LU opener rise (upward jumps fail too)", async () => {
+    const { checked } = await renderIncident(
+      { outgoingGainDb: 0, incomingGainDb: 0 },
+      { before: -14.3, after: -9.8 },
+    );
+    const join = checked.joins[0]!;
+    expect(join.plannedLevelStepLu).toBe(0);
+    expect(join.levelStepLu).toBe(4.5);
+    expect(join.levelStepStatus).toBe("fail");
+    expect(checked.ok).toBe(false);
+    expect(checked.levelCheck.blockedJoinOrders).toEqual([0]);
+  });
+
+  it("sends a 2-3 LU measured step to review and still blocks verification", async () => {
+    const { checked } = await renderIncident(
+      { outgoingGainDb: 0, incomingGainDb: 0 },
+      { before: -14.3, after: -16.8 }, // -2.5 LU: the last version's residual drop
+    );
+    const join = checked.joins[0]!;
+    expect(join.levelStepLu).toBe(-2.5);
+    expect(join.levelStepStatus).toBe("review");
+    expect(join.levelStepReason).toMatch(/verification budget/);
+    expect(checked.ok).toBe(false);
+    expect(checked.levelCheck.blockedJoinOrders).toEqual([0]);
+  });
+
+  it("passes the manual-adjustment control (-0.3 LU measured step)", async () => {
+    const { checked } = await renderIncident(
+      // The manual repair's gains moved to -4.5 / -1.5 dB; with equal
+      // stored summaries that reads +3.0 LU planned — inside both gates —
+      // and the measured endpoint step is -0.3 LU.
+      { outgoingGainDb: -4.5, incomingGainDb: -1.5 },
+      { before: -18.3, after: -18.6 },
+    );
+    const join = checked.joins[0]!;
+    expect(join.levelStepLu).toBe(-0.3);
+    expect(join.levelStepStatus).toBe("pass");
+    expect(join.levelStepReason).toBeNull();
+    expect(checked.levelCheck.blockedJoinOrders).toEqual([]);
+    expect(checked.ok).toBe(true);
+  });
+
+  it("treats a missing endpoint measurement as review, never an automatic pass", async () => {
+    const { checked } = await renderIncident({ outgoingGainDb: 0, incomingGainDb: 0 }, null);
+    const join = checked.joins[0]!;
+    expect(join.levelStepLu).toBeNull();
+    expect(join.levelStepStatus).toBe("unmeasured");
+    expect(join.levelStepReason).toMatch(/process failure/);
+    expect(checked.ok).toBe(false);
+    expect(checked.levelCheck.blockedJoinOrders).toEqual([0]);
+    expect(checked.failures.join("\n")).toMatch(/level step unmeasured/);
   });
 });
 

@@ -3,6 +3,7 @@ import os from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { AppConfig } from "@dnb-crate/domain";
+import { LOUDNESS_MEASUREMENT_POLICY_ID } from "@dnb-crate/domain";
 import { createCatalogRuntime, writeSineWav } from "../src/index.ts";
 
 const cleanup: Array<() => Promise<void>> = [];
@@ -395,6 +396,14 @@ describe("durable mix workflows", () => {
         joins: [],
         failures: [],
         warnings: [],
+        measurementPolicy: LOUDNESS_MEASUREMENT_POLICY_ID,
+        levelCheck: {
+          policy: LOUDNESS_MEASUREMENT_POLICY_ID,
+          aimLu: 1,
+          verifyBudgetLu: 2,
+          severeLu: 3,
+          blockedJoinOrders: [],
+        },
         ok: failure !== "bad-check",
         audioVerification: {
           mode: "fast",

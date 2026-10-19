@@ -260,8 +260,10 @@ export { RateLimiter } from "./enrichment/rate-limiter.ts";
 export { pickBestMatch, scoreMatch } from "./enrichment/matcher.ts";
 export {
   buildDnbFixtureWav,
+  buildLevelStepWav,
   buildSineWav,
   writeSineWav,
+  type LevelStepWavOptions,
   type WavFixtureOptions,
 } from "./wav-fixture.ts";
 export { buildClickTrackPcm, encodeMonoWav } from "@dnb-crate/audio-analysis";

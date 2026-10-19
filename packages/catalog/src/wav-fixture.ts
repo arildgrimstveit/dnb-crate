@@ -80,6 +80,84 @@ export async function writeSineWav(
   await writeFile(filePath, buildSineWav(options));
 }
 
+export type LevelStepWavOptions = {
+  sampleRate?: number;
+  /** Total duration; default 60 000 ms. */
+  durationMs?: number;
+  /** Source-time position of the level step. */
+  boundaryMs: number;
+  /** Signed level change across the boundary in LU (negative = drop,
+   * positive = rise) — the local discontinuity the render checks must
+   * catch even when whole-track summaries look benign. */
+  stepLu: number;
+  frequencyHz?: number;
+  /** Linear peak amplitude of the LOUDER side, 0..1. Default 0.5. */
+  peakAmplitude?: number;
+};
+
+/**
+ * L00 incident fixture (19 October loudness investigation): a steady
+ * carrier whose level steps by exactly `stepLu` LU at `boundaryMs` — the
+ * measured-handover shape of the reported -6.5 LU drop and the +4.5 LU
+ * opener rise, as generated audio. A short (~50 ms) linear ramp joins the
+ * two levels so the step is a level change, not a click; endpoint windows
+ * 10 s on either side exclude it entirely. Whole-track integrated
+ * summaries average both sides and can pass legacy whole-track gates:
+ * that is precisely the defect class this fixture exists to expose.
+ */
+export function buildLevelStepWav(options: LevelStepWavOptions): Buffer {
+  const sampleRate = options.sampleRate ?? 44_100;
+  const durationMs = options.durationMs ?? 60_000;
+  const frequencyHz = options.frequencyHz ?? 440;
+  const peak = Math.min(1, Math.max(0.0001, options.peakAmplitude ?? 0.5));
+  const ratio = Math.pow(10, options.stepLu / 20);
+  // The louder side sits at `peak`; the other side follows the exact LU ratio.
+  const firstAmplitude = options.stepLu <= 0 ? peak : peak / ratio;
+  const secondAmplitude = options.stepLu <= 0 ? peak * ratio : peak;
+  const boundaryFrames = Math.max(0, Math.round((sampleRate * options.boundaryMs) / 1000));
+  const frameCount = Math.max(1, Math.round((sampleRate * durationMs) / 1000));
+  const rampFrames = Math.round(sampleRate * 0.05);
+  const data = Buffer.alloc(frameCount * 2);
+  for (let i = 0; i < frameCount; i += 1) {
+    const sample = Math.sin((2 * Math.PI * frequencyHz * i) / sampleRate);
+    let amplitude: number;
+    if (i < boundaryFrames - rampFrames) {
+      amplitude = firstAmplitude;
+    } else if (i > boundaryFrames + rampFrames) {
+      amplitude = secondAmplitude;
+    } else {
+      const t = rampFrames === 0 ? 1 : (i - (boundaryFrames - rampFrames)) / (2 * rampFrames);
+      amplitude = firstAmplitude + (secondAmplitude - firstAmplitude) * t;
+    }
+    // Taper the outer 5 ms so windowed measurements are not edge-gated.
+    const edge = Math.min(1, i / (sampleRate * 0.005), (frameCount - 1 - i) / (sampleRate * 0.005));
+    data.writeInt16LE(
+      Math.round(Math.max(-1, Math.min(1, sample * amplitude * edge)) * 32000),
+      i * 2,
+    );
+  }
+
+  const fmt = Buffer.alloc(24);
+  fmt.write("fmt ", 0, 4, "ascii");
+  fmt.writeUInt32LE(16, 4);
+  fmt.writeUInt16LE(1, 8);
+  fmt.writeUInt16LE(1, 10);
+  fmt.writeUInt32LE(sampleRate, 12);
+  fmt.writeUInt32LE(sampleRate * 2, 16);
+  fmt.writeUInt16LE(2, 20);
+  fmt.writeUInt16LE(16, 22);
+  const dataChunk = Buffer.alloc(8 + data.length);
+  dataChunk.write("data", 0, 4, "ascii");
+  dataChunk.writeUInt32LE(data.length, 4);
+  data.copy(dataChunk, 8);
+  const inner = Buffer.concat([Buffer.from("WAVE", "ascii"), fmt, dataChunk]);
+  const riff = Buffer.alloc(8 + inner.length);
+  riff.write("RIFF", 0, 4, "ascii");
+  riff.writeUInt32LE(inner.length, 4);
+  inner.copy(riff, 8);
+  return riff;
+}
+
 /** Untagged deterministic musical fixture: DnB pulse, bass and an A-minor chord. */
 export function buildDnbFixtureWav(variant = 0, bars = 128): Buffer {
   const sampleRate = 22050;
