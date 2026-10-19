@@ -716,12 +716,19 @@ required synthetic defect classes through REAL ffmpeg and the production paths (
 render, checkRender, plan editing, backfill, solver) with a committed first-run report (10
 cases: 9 TRUE-POSITIVE, 1 TRUE-NEGATIVE, 0 escapes, 0 false alarms, 95 s; the incident drop
 reproduces at exactly -6.5 LU measured under a -4 LU planned step). Exit code gates on any
-escape or false alarm. Re-run green after the L04 planner integration (101 s). Remaining
-integration debt: freezing L03 profiles into resolved-join contracts/evidence and manifest join
-rows (consumed by L05's predicted-vs-measured comparison), and short-preview verification of
-solver proposals. Cleared by `4d50a42`: the L04 solver now runs inside candidate placement and
-every plan edit (createSetPlan, updateSetPlan, clone --replan) with pins preserved, unknown
-anchors unchanged, unsatisfiable chains left on level-match gains for the honest repair path.
+escape or false alarm. Re-run green after the L04 planner integration (101 s) and again
+after the integration debt was cleared (96 s). Integration debt CLEARED by `932ba05`: L03
+profiles freeze into resolved-join contracts (stamped after gains are final, measurement
+identity included, absent without series), ride the manifest rows as predictedLoudness, and
+checkRender reconciles predicted vs measured per join (predictedEndpointStepLu,
+predictedMinusMeasuredLu - no live catalog lookups for old renders; the measured verdict
+remains the only gate); the L06 repair now verifies solver proposals in short rendered
+previews of the failing join before a full render is spent (severe preview = actionable
+rejection, review/unmeasured preview proceeds, previewRenderId/previewVerdict persisted).
+
+Remaining for the owner: L07's frozen-corpus tuning and matched-volume listening evaluation
+on the real material (both incident masters and the manual repair are exposed tuning cases),
+and the release report.
 
 | L05 output gating (core) | Delivered | `7967ec4` |
 
