@@ -91,6 +91,10 @@ import { primaryArtistKey } from "./planning/shared.ts";
 import { PlanningConstraintError } from "./planning/constraints.ts";
 import type { TrackQualityEvidence } from "./planning/quality.ts";
 import { analysisToTimeline } from "./planning/timeline.ts";
+import {
+  LOUDNESS_PROFILE_POLICY_VERSION,
+  buildJoinLoudnessProfile,
+} from "./planning/loudness-profile.ts";
 import { validateSetPlan } from "./planning/validate.ts";
 import type { TrackRepository } from "./repository.ts";
 import { resolveLibraryRoots } from "./scanner.ts";
@@ -337,6 +341,65 @@ export class CatalogService {
     }
     const stage = this.analyses.getStage(track.id, "key");
     return stage?.state !== "succeeded" || stage.fingerprint !== track.fileFingerprint;
+  }
+
+  /**
+   * L03 (19 October loudness investigation): resolved loudness profiles
+   * for every join of a stored plan, computed from the SAME placed
+   * geometry the renderer uses and the stored time-indexed series. The
+   * incident's -6.5 LU local handover is visible HERE — before any full
+   * render — because the profile reads the actual outgoing-solo and
+   * incoming-solo intervals instead of whole-track summaries.
+   */
+  getSetPlanLoudnessProfiles(setPlanId: string) {
+    const stored = this.requirePlan(setPlanId);
+    const entries = [...stored.plan.entries].sort((a, b) => a.order - b.order);
+    const profiles = [] as Array<ReturnType<typeof buildJoinLoudnessProfile>>;
+    for (let i = 0; i + 1 < entries.length; i += 1) {
+      const outgoing = entries[i]!;
+      const incoming = entries[i + 1]!;
+      profiles.push(
+        buildJoinLoudnessProfile({
+          outgoingTrackId: outgoing.trackId,
+          incomingTrackId: incoming.trackId,
+          outgoing: {
+            sourceStartMs: outgoing.sourceStartMs,
+            sourceEndMs: outgoing.sourceEndMs,
+            playbackRate: outgoing.playbackRate,
+          },
+          incoming: {
+            sourceStartMs: incoming.sourceStartMs,
+            sourceEndMs: incoming.sourceEndMs,
+            playbackRate: incoming.playbackRate,
+          },
+          overlapMs: outgoing.transitionToNext?.durationMs ?? 0,
+          incomingNextOverlapMs: incoming.transitionToNext?.durationMs ?? 0,
+          barMs:
+            stored.plan.targetBpm != null && stored.plan.targetBpm > 0
+              ? (4 * 60_000) / stored.plan.targetBpm
+              : null,
+          outgoingGainDb: outgoing.gainDb,
+          incomingGainDb: incoming.gainDb,
+          outgoingSeries: this.analyses.getLoudness(outgoing.trackId),
+          incomingSeries: this.analyses.getLoudness(incoming.trackId),
+        }),
+      );
+    }
+    return {
+      policyVersion: LOUDNESS_PROFILE_POLICY_VERSION,
+      joins: profiles.map((profile, order) => ({
+        order,
+        trackIds: [profile.outgoingTrackId, profile.incomingTrackId],
+        sufficientEvidence: profile.sufficientEvidence,
+        predictedEndpointStepLu: profile.predictedEndpointStepLu,
+        endpointVerdict: profile.endpointVerdict,
+        predictedOverlapExcursionLu: profile.predictedOverlapExcursionLu,
+        predictedBodyStepLu: profile.predictedBodyStepLu,
+        bodyBlastLu: profile.bodyBlastLu,
+        notes: profile.notes,
+        profile,
+      })),
+    };
   }
 
   getAnalysisStatus(analysisJobId?: string): { jobs: AnalysisJob[] } {

@@ -56,12 +56,25 @@ export function windowShortTermLoudness(
   requestedFrameCount: number;
 } | null {
   const hopMs = series.hopMs > 0 ? series.hopMs : 100;
-  const first = Math.max(0, Math.ceil(window.startMs / hopMs));
-  const lastExcl = Math.min(series.shortTermLufs.length, Math.ceil(window.endMs / hopMs));
   const firstFrameMs = series.firstFrameMs ?? 0;
+  // Frame i sits at SOURCE time firstFrameMs + i*hopMs; a pass that
+  // starts mid-file (windowed measurement) must not misalign indices.
+  const first = Math.max(0, Math.ceil((window.startMs - firstFrameMs) / hopMs));
+  const lastExcl = Math.min(
+    series.shortTermLufs.length,
+    Math.ceil((window.endMs - firstFrameMs) / hopMs),
+  );
   // The meter's warm-up region: frames whose SOURCE time is within the
-  // first 3 s of the measured pass carry fill history, not signal.
-  const warmupFrames = Math.max(0, Math.ceil((SHORT_TERM_WARMUP_MS - firstFrameMs) / hopMs));
+  // first 3 s of the measured pass carry fill history, not signal. A
+  // series whose ENTIRE span is shorter than the warm-up window (a very
+  // short source or a tiny fixture) has no post-warm-up region to
+  // protect — its frames stay usable and coverage accounting still
+  // bounds any claim built on them.
+  const seriesSpanMs = series.shortTermLufs.length * hopMs;
+  const warmupFrames =
+    seriesSpanMs <= SHORT_TERM_WARMUP_MS
+      ? 0
+      : Math.max(0, Math.ceil((SHORT_TERM_WARMUP_MS - firstFrameMs) / hopMs));
   const values: number[] = [];
   for (let i = first; i < lastExcl; i += 1) {
     if (i < warmupFrames) {

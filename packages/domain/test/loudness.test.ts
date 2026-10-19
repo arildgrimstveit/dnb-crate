@@ -9,11 +9,11 @@ import {
 } from "../src/loudness.ts";
 
 describe("window-aware loudness reading (Q04)", () => {
-  // firstFrameMs 10 000: the pass began 10 s into the source, so none of
-  // these frames sit in the meter's 3 s warm-up region (L02).
+  // A whole-file pass (firstFrameMs 0) shorter than the 3 s warm-up
+  // window: every frame stays usable (L02 short-series exemption).
   const series = {
     hopMs: 100,
-    firstFrameMs: 10_000,
+    firstFrameMs: 0,
     shortTermLufs: [
       -13.6,
       -13.4,
@@ -64,7 +64,7 @@ describe("window-aware loudness reading (Q04)", () => {
     // 1 for a fully covered short file.
     const shortSource = {
       hopMs: 100,
-      firstFrameMs: 10_000,
+      firstFrameMs: 0,
       sourceDurationMs: 1_000,
       shortTermLufs: [-8.0, -8.1, -8.0, -8.0, -8.2, -8.0, -8.1, -8.0, -8.0, -8.1],
     };
@@ -83,7 +83,7 @@ describe("window-aware loudness reading (Q04)", () => {
     // -inf; those frames must not enter the median or count as coverage.
     const floored = {
       hopMs: 100,
-      firstFrameMs: 10_000,
+      firstFrameMs: 0,
       shortTermLufs: [-120.0, -95.5, -8.0, -8.1],
     };
     const read = windowShortTermLoudness(floored, { startMs: 0, endMs: 400 });
