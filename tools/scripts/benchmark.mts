@@ -488,6 +488,17 @@ async function main() {
   const keepAudio = args.includes("--keep-audio");
   const limitRaw = opt("--limit");
   const limit = limitRaw != null ? Number(limitRaw) : null;
+  const seedsPerCellRaw = opt("--seeds-per-cell");
+  const seedsPerCell = seedsPerCellRaw != null ? Number(seedsPerCellRaw) : null;
+  const cellsArg = opt("--cells");
+  const cellFilter = cellsArg
+    ? new Set(
+        cellsArg
+          .split(",")
+          .map((s) => s.trim())
+          .filter(Boolean),
+      )
+    : null;
   const baselinePath = opt("--baseline");
   const git = readGitInfo();
   const runner = createNodeProcessRunner();
@@ -664,12 +675,16 @@ async function main() {
     await liveRuntime.close();
   }
 
-  const seeds = matrix.seeds[split];
+  const seeds =
+    seedsPerCell != null && seedsPerCell > 0
+      ? matrix.seeds[split].slice(0, seedsPerCell)
+      : matrix.seeds[split];
   const tasks: Array<{
     cell: (typeof matrix.cells)[number];
     seed: number;
   }> = [];
   for (const cell of matrix.cells) {
+    if (cellFilter && !cellFilter.has(cell.id)) continue;
     for (const seed of seeds) {
       tasks.push({ cell, seed });
     }
@@ -743,7 +758,6 @@ async function main() {
           seed,
           minRating: 2,
           qualityPolicy: "strict",
-          explorationWeight: 0,
           variety: { referencePlanIds: [], history: "off" },
           ...(cell.mood ? { preferredMoods: [cell.mood] } : {}),
           ...(arc ? { requestedArc: arc } : {}),
