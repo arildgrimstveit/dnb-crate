@@ -31,9 +31,10 @@ import { mkdir, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 
-import { loadConfig, resolveJoinInputs } from "../../packages/domain/src/index.ts";
+import { resolveJoinInputs } from "../../packages/domain/src/index.ts";
 import { createCatalogRuntime } from "../../packages/catalog/src/index.ts";
 import { lowpass, onsetTimesMs } from "../../packages/catalog/src/render/audio-diagnostics.ts";
+import { buildIsolatedConfig } from "./lib/isolated-config.mts";
 
 const SAMPLE_RATE = 44_100;
 const BPM = 174;
@@ -215,14 +216,13 @@ type CaseResult = {
 async function runCase(spec: CaseSpec, harnessBiasMs: number): Promise<CaseResult> {
   const root = path.join(os.tmpdir(), `dnb-procdsk-${spec.id}-${crypto.randomUUID()}`);
   const library = path.join(root, "library");
-  const config = {
-    ...loadConfig(),
+  const config = buildIsolatedConfig({
     databasePath: path.join(root, "catalog.sqlite"),
     libraryRoots: [library],
     outputRoot: path.join(root, "output"),
-    logLevel: "error" as const,
+    logLevel: "error",
     supportedExtensions: [".wav"],
-  };
+  });
   const runtime = createCatalogRuntime(config);
   const started = Date.now();
   try {

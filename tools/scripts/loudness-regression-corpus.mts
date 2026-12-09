@@ -44,8 +44,9 @@ import { mkdir, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 
-import { loadConfig, solveSequenceGains } from "../../packages/domain/src/index.ts";
+import { solveSequenceGains } from "../../packages/domain/src/index.ts";
 import { createCatalogRuntime } from "../../packages/catalog/src/index.ts";
+import { buildIsolatedConfig } from "./lib/isolated-config.mts";
 
 const SAMPLE_RATE = 44_100;
 const BPM = 174;
@@ -223,14 +224,13 @@ type CaseOutcome = {
 
 async function prepareLibrary(root: string, specs: TrackSpec[]) {
   const library = path.join(root, "library");
-  const config = {
-    ...loadConfig(),
+  const config = buildIsolatedConfig({
     databasePath: path.join(root, "catalog.sqlite"),
     libraryRoots: [library],
     outputRoot: path.join(root, "output"),
-    logLevel: "error" as const,
+    logLevel: "error",
     supportedExtensions: [".wav"],
-  };
+  });
   const runtime = createCatalogRuntime(config);
   await mkdir(library, { recursive: true });
   for (const spec of specs) {

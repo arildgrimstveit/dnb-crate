@@ -34,8 +34,8 @@ import { mkdir, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 
-import { loadConfig } from "../../packages/domain/src/index.ts";
 import { createCatalogRuntime } from "../../packages/catalog/src/index.ts";
+import { buildIsolatedConfig } from "./lib/isolated-config.mts";
 
 const SAMPLE_RATE = 44_100;
 const BPM = 174;
@@ -222,14 +222,13 @@ function phaseResidualMs(offsetMs: number, beatMs: number): number {
 async function runCase(spec: CaseSpec): Promise<CaseResult> {
   const root = path.join(os.tmpdir(), `dnb-corpus-${spec.id}-${crypto.randomUUID()}`);
   const library = path.join(root, "library");
-  const config = {
-    ...loadConfig(),
+  const config = buildIsolatedConfig({
     databasePath: path.join(root, "catalog.sqlite"),
     libraryRoots: [library],
     outputRoot: path.join(root, "output"),
-    logLevel: "error" as const,
+    logLevel: "error",
     supportedExtensions: [".wav"],
-  };
+  });
   const runtime = createCatalogRuntime(config);
   const startedAt = Date.now();
   try {

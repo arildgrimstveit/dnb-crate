@@ -37,3 +37,43 @@ jobs:
         env:
           CI: true
           DNB_CRATE_RUBBERBAND_PATH: /usr/bin/rubberband
+
+  audio-corpus:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 11.24.0
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - name: Install native audio tools
+        run: sudo apt-get update && sudo apt-get install -y ffmpeg rubberband-cli
+      - name: Run source-deck audio regression corpus
+        run: pnpm exec tsx tools/scripts/audio-regression-corpus.mts
+        env:
+          CI: true
+          DNB_CRATE_RUBBERBAND_PATH: /usr/bin/rubberband
+      - name: Run processed-deck regression corpus
+        run: pnpm exec tsx tools/scripts/processed-deck-corpus.mts
+        env:
+          CI: true
+          DNB_CRATE_RUBBERBAND_PATH: /usr/bin/rubberband
+      - name: Run loudness continuity regression corpus
+        run: pnpm exec tsx tools/scripts/loudness-regression-corpus.mts
+        env:
+          CI: true
+          DNB_CRATE_RUBBERBAND_PATH: /usr/bin/rubberband
+      - name: Upload corpus reports
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: audio-corpus-reports
+          path: |
+            tools/reports/audio-regression-*.json
+            tools/reports/processed-deck-*.json
+            tools/reports/loudness-regression-corpus-*.json
