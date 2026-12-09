@@ -1,6 +1,7 @@
 import {
   DEFAULT_ARTIST_REPEAT_SPACING,
   DURATION_QUALITY_WINDOW_MS,
+  RENDER_CHECK_RESIDUAL_FAIL_MS,
   harmonicClass,
   harmonicRelation,
   normalizePersonName,
@@ -175,6 +176,12 @@ export function reportSetPlanQuality(input: ReportSetPlanQualityInput): PlanQual
         ? params.continuityCoexistenceBars
         : null;
     const energyContinuityIssue = isEnergyDeathContinuity({ valleyBars, coexistenceBars });
+    const predictedResidualMs = num(params.predictedResidualMs);
+    const predictedResidualIssue =
+      (type === "phrase_mix" || type === "bass_swap") &&
+      !explained &&
+      predictedResidualMs != null &&
+      Math.abs(predictedResidualMs) > RENDER_CHECK_RESIDUAL_FAIL_MS;
     const joinTargetBpm = num(params.targetBpm);
     joins.push({
       order: i,
@@ -225,6 +232,8 @@ export function reportSetPlanQuality(input: ReportSetPlanQualityInput): PlanQual
       constraintSatisfaction,
       unexplainedQualityIssue,
       energyContinuityIssue,
+      predictedResidualMs,
+      predictedResidualIssue,
     });
   }
 
@@ -346,13 +355,21 @@ export function reportSetPlanQuality(input: ReportSetPlanQualityInput): PlanQual
   ) {
     partialReasons.push("JOIN_CONTINUITY");
   }
+  if (
+    input.plan.qualityPolicy === "strict" &&
+    joins.some((join) => join.predictedResidualIssue) &&
+    !partialReasons.includes("JOIN_PREDICTED_RESIDUAL")
+  ) {
+    partialReasons.push("JOIN_PREDICTED_RESIDUAL");
+  }
   const qualityChecksPassed =
     joins.every((join) => !join.unexplainedQualityIssue) &&
     unsatisfiedRequired.length === 0 &&
     !boundaryOrExclusionViolation &&
     entryBodyWarnings.length === 0 &&
     (input.plan.qualityPolicy !== "strict" ||
-      (artistSpacingViolations.length === 0 && joins.every((join) => !join.energyContinuityIssue)));
+      (artistSpacingViolations.length === 0 &&
+        joins.every((join) => !join.energyContinuityIssue && !join.predictedResidualIssue)));
   if (joins.some((join) => join.unexplainedQualityIssue)) partialReasons.push("JOIN_QUALITY");
   const durationReady = !durationPartial;
   const readyForAudition =

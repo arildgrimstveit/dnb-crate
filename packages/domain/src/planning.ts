@@ -323,6 +323,9 @@ export type JoinQualityReport = {
    * rides a dying tail while the drums never co-carry. Fails strict quality;
    * null continuity (not measured) never flags. */
   energyContinuityIssue: boolean;
+  /** W2.1: pre-render stored-grid residual predicted from placed windows and beat grids. */
+  predictedResidualMs?: number | null;
+  predictedResidualIssue?: boolean;
 };
 
 export type PlanQualityReport = {

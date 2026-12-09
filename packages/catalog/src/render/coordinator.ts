@@ -143,6 +143,10 @@ export type RenderCheckJoin = {
   camelotDistance: number | null;
   residualMs: number | null;
   storedGridResidualMs: number | null;
+  /** W2.1: pre-render predicted residual from the frozen plan transition (null if absent). */
+  predictedResidualMs?: number | null;
+  /** W2.1: advisory note when predicted and measured residuals differ by > 5 ms. */
+  predictorDisagreement?: string | null;
   residualKind: "stored-grid-consistency";
   evidenceSource: "frozen-manifest" | "missing";
   /**
@@ -1111,6 +1115,19 @@ export class RenderCoordinator {
           : overlap > 0
             ? 0
             : null;
+      const frozenPlanEntry = storedJob?.params?.request?.plan.entries.find(
+        (entry) => entry.id === outgoing.entryId,
+      );
+      const predictedResidualMs =
+        typeof frozenPlanEntry?.transitionToNext?.parameters?.predictedResidualMs === "number"
+          ? frozenPlanEntry.transitionToNext.parameters.predictedResidualMs
+          : null;
+      const predictorDisagreement =
+        predictedResidualMs != null &&
+        storedGrid.residualMs != null &&
+        Math.abs(predictedResidualMs - storedGrid.residualMs) > 5
+          ? `predictor-disagreement: predicted ${predictedResidualMs} ms vs measured ${storedGrid.residualMs} ms`
+          : null;
       const levelStepLu = levelCheck?.endpointStepLu ?? null;
       joins.push({
         order: i,
@@ -1133,6 +1150,8 @@ export class RenderCoordinator {
             : (outgoing.camelotDistance ?? null),
         residualMs: storedGrid.residualMs,
         storedGridResidualMs: storedGrid.residualMs,
+        predictedResidualMs,
+        predictorDisagreement,
         residualKind: storedGrid.kind,
         evidenceSource: storedGrid.source,
         audioStatus: "unmeasured",

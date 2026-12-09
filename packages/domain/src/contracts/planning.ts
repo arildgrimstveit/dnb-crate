@@ -456,6 +456,8 @@ export const joinQualityReportSchema = z.object({
   ]),
   unexplainedQualityIssue: z.boolean(),
   energyContinuityIssue: z.boolean(),
+  predictedResidualMs: z.number().nullable().optional(),
+  predictedResidualIssue: z.boolean().optional(),
 });
 
 const artistGapSchema = z.object({
