@@ -243,6 +243,11 @@ export { FeedbackRepository } from "./feedback-repository.ts";
 export { ApprovedRecipeRepository } from "./approved-recipe-repository.ts";
 export { AnalysisJobRepository } from "./analysis-job-repository.ts";
 export { draftSetPlan } from "./planning/planner.ts";
+export {
+  normalizePlanForComparison,
+  planFingerprint,
+  type NormalizedPlanForComparison,
+} from "./planning/plan-fingerprint.ts";
 export { validateSetPlan } from "./planning/validate.ts";
 export { reportSetPlanQuality } from "./planning/quality.ts";
 export { planTransition, validateTransition } from "./planning/transition-planner.ts";

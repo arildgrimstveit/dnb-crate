@@ -5,7 +5,7 @@ import path from "node:path";
 
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-import { createCatalogRuntime, writeSineWav } from "../src/index.ts";
+import { createCatalogRuntime, planFingerprint, writeSineWav } from "../src/index.ts";
 import {
   DSP_ANALYZER_NAME,
   VARIETY_AUTO_HISTORY_SCAN,
@@ -316,6 +316,7 @@ describe("set planning", () => {
     expect(second.plan.entries.map((entry) => entry.trackId)).toEqual(
       first.plan.entries.map((entry) => entry.trackId),
     );
+    expect(planFingerprint(second.plan)).toBe(planFingerprint(first.plan));
     expect(first.explanation.selected.length).toBe(first.plan.entries.length);
     expect(first.validation.diagnostics.energyByEntry.length).toBe(first.plan.entries.length);
     expect(first.plan.handoffPolicy).toBe("dj-continuity-v1");
@@ -3098,6 +3099,7 @@ describe("replay from frozen context (feature 4)", () => {
     expect(replayed.plan.entries.map((entry) => entry.trackId)).toEqual(
       first.plan.entries.map((entry) => entry.trackId),
     );
+    expect(planFingerprint(replayed.plan)).toBe(planFingerprint(first.plan));
 
     // Now create a NEW plan (which changes the auto history), then replay
     // the first plan again — it must still reproduce the original selection.
@@ -3110,6 +3112,7 @@ describe("replay from frozen context (feature 4)", () => {
     expect(replayedAgain.plan.entries.map((entry) => entry.trackId)).toEqual(
       first.plan.entries.map((entry) => entry.trackId),
     );
+    expect(planFingerprint(replayedAgain.plan)).toBe(planFingerprint(first.plan));
   });
 
   it("replay-of-replay carries the same frozen history context (R7)", () => {
@@ -3163,10 +3166,11 @@ describe("replay from frozen context (feature 4)", () => {
     expect(v2.trackIds).toEqual(v1.trackIds);
     expect(v2.pairs).toEqual(v1.pairs);
     expect(v2.recentArtistUses).toEqual(frozen.recentArtistUses);
-    // Same frozen context, same brief: the selection reproduces.
+    // Same frozen context, same brief: the complete plan reproduces (W1.6).
     expect(replay2.plan.entries.map((entry) => entry.trackId)).toEqual(
       original.plan.entries.map((entry) => entry.trackId),
     );
+    expect(planFingerprint(replay2.plan)).toBe(planFingerprint(original.plan));
   });
 });
 
