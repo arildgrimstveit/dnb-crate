@@ -36,6 +36,12 @@ This repository evaluates mix-planning and rendering changes on three separate e
     - **Joins:** `65` total, **`23` interventions (`35.4%`)**, `0` invariant violations, `planFingerprint` reproduced.
     - **Failure breakdown across the 23 intervention joins:** `5` stored-grid residuals `> 40 ms` (`140 ms`, all `Girl In The Fire -> Rendezvous`), `9` measured endpoint steps `> 2 LU` (`5` severe `> 3 LU`, worst `-6.7 LU`, predicted within `0.0–0.2 LU` — shipped because selection did not gate loudness feasibility), `15` mid-overlap excursions (`-3.2` to `-9.1 LU`), `0` body blasts.
     - **Diversity & runtime:** `47` distinct tracks / `42` distinct artists (`13.9%` tuning pool coverage), p95 request runtime `210 s`, total `30.7 min`.
+  - **After Workstream 2 (`W2.0/W2.1/W2.3/W2.4`, report `tools/reports/benchmark/warm-tuning/20261209T072413Z-4157552-warm-tuning.json`, same 13 cells × seed `101`, exit `0` against baseline):**
+    - **`verifiedMixRate`: `15.4% → 46.2%` (`+30.8 pp`, `2/13 → 6/13`)**
+    - **`interventionRate`: `35.4% → 13.6%` (`-21.8 pp`, `23/65 → 8/59`)**
+    - **`worstAbsLevelStepLu`: `6.7 LU → 2.4 LU` (`-4.30 LU`; zero severe `> 3 LU` handover steps)**
+    - **`storedGridResidualMs > 40 ms`: `5 → 0`**; **`probeFailJoins`: `5 → 0`** (`probePass`: `30 → 35`)
+    - **`poolCoverage`: `13.9% → 12.4%` (`-1.5 pp`, within `<= 5 pp` budget)**; **`p95RequestRuntimeMs`: `210 s → 205 s` (`-4.8 s`)**; **`invariantViolations`: `0`**
 
 ## Commands
 
