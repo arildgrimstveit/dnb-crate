@@ -343,6 +343,10 @@ export type SequenceGainJoin = {
    * outgoing local level (the step that would play at zero gains).
    * Null = unknown local evidence: the constraint cannot be asserted. */
   ungainedDifferenceLu: number | null;
+  /** Optional ungained cross-deck body difference: incoming native body
+   * minus outgoing solo. When supplied, both the solo step AND the body
+   * step must satisfy the budget simultaneously (L04). */
+  bodyDifferenceLu?: number | null;
 };
 
 export type SequenceGainSolution = {
@@ -443,12 +447,41 @@ export function solveSequenceGains(
   const cHi = new Array<number | null>(Math.max(0, n - 1)).fill(null);
   for (let i = 0; i + 1 < n; i += 1) {
     const d = joins[i]?.ungainedDifferenceLu;
-    if (d == null || !Number.isFinite(d)) {
+    const b = joins[i]?.bodyDifferenceLu;
+    const hasD = d != null && Number.isFinite(d);
+    const hasB = b != null && Number.isFinite(b);
+    if (!hasD && !hasB) {
       unknownJoins.push(i);
       continue;
     }
-    cLo[i] = -workingBudget - d;
-    cHi[i] = workingBudget - d;
+    let joinLo = Number.NEGATIVE_INFINITY;
+    let joinHi = Number.POSITIVE_INFINITY;
+    if (hasD) {
+      joinLo = Math.max(joinLo, -workingBudget - d);
+      joinHi = Math.min(joinHi, workingBudget - d);
+    }
+    if (hasB) {
+      joinLo = Math.max(joinLo, -workingBudget - b);
+      joinHi = Math.min(joinHi, workingBudget - b);
+    }
+    if (joinLo > joinHi + 1e-9) {
+      return {
+        status: "unsatisfiable",
+        policyVersion,
+        gains: [],
+        joins: [],
+        blocking: {
+          kind: "local-window",
+          entryIndex: i + 1,
+          joinIndex: i,
+          detail: `join ${i} solo (${d}) and body (${b}) differences exceed static gain feasibility under the ${budgetLu} LU budget`,
+        },
+        unknownEntries,
+        unknownJoins,
+      };
+    }
+    cLo[i] = joinLo;
+    cHi[i] = joinHi;
   }
   // Entries with no body level cannot be anchored, but their bounds and
   // joins still participate.
@@ -569,19 +602,25 @@ export function solveSequenceGains(
     g[i] = Math.min(hi[i]!, Math.max(lo[i]!, anchor));
   }
   const EPS = 1e-9;
-  const repairTowards = (budget: number) => {
+  const repairAim = (budget: number) => {
     for (let pass = 0; pass <= 4 * n + 8; pass += 1) {
       let repaired = false;
       for (let i = 0; i + 1 < n; i += 1) {
         if (cLo[i] == null || cHi[i] == null) {
           continue;
         }
-        const d = joins[i]!.ungainedDifferenceLu!;
-        const targetLo = -budget - d;
-        const targetHi = budget - d;
+        const d = joins[i]!.ungainedDifferenceLu;
+        if (d == null || !Number.isFinite(d)) {
+          continue;
+        }
+        const targetLo = Math.max(cLo[i]!, -budget - d);
+        const targetHi = Math.min(cHi[i]!, budget - d);
+        if (targetLo > targetHi + EPS) {
+          continue;
+        }
         const delta = g[i + 1]! - g[i]!;
         if (delta > targetHi + EPS) {
-          // Rise across the join too large: raise g_i or lower g_(i+1).
+          // Rise across the join too large: lower g_(i+1) first, then raise g_i.
           const excess = delta - targetHi;
           const roomNext = g[i + 1]! - lo[i + 1]!;
           const moveNext = Math.min(excess, roomNext);
@@ -591,8 +630,8 @@ export function solveSequenceGains(
             g[i] = Math.min(hi[i]!, g[i]! + rest);
           }
           repaired = true;
-        } else if (delta < targetLo + EPS) {
-          // Drop across the join too large: lower g_i or raise g_(i+1).
+        } else if (delta < targetLo - EPS) {
+          // Drop across the join too large: raise g_(i+1) first, then lower g_i.
           const deficit = targetLo - delta;
           const roomNext = hi[i + 1]! - g[i + 1]!;
           const moveNext = Math.min(deficit, roomNext);
@@ -609,12 +648,26 @@ export function solveSequenceGains(
       }
     }
   };
-  repairTowards(aimLu);
-  repairTowards(workingBudget);
+  repairAim(aimLu);
+  // Exact O(n) forward projection over the arc-consistent feasible chain
+  // [lo[i], hi[i]]: because propagation reached a fixed point on this
+  // path graph, every step interval [max(lo[i+1], g[i]+cLo[i]),
+  // min(hi[i+1], g[i]+cHi[i])] is guaranteed non-empty, so a single sweep
+  // satisfies EVERY hard constraint without iterative oscillation.
+  g[0] = Math.min(hi[0]!, Math.max(lo[0]!, g[0]!));
+  for (let i = 0; i + 1 < n; i += 1) {
+    if (cLo[i] == null || cHi[i] == null) {
+      g[i + 1] = Math.min(hi[i + 1]!, Math.max(lo[i + 1]!, g[i + 1]!));
+      continue;
+    }
+    const stepLo = Math.max(lo[i + 1]!, g[i]! + cLo[i]!);
+    const stepHi = Math.min(hi[i + 1]!, g[i]! + cHi[i]!);
+    g[i + 1] = Math.min(stepHi, Math.max(stepLo, g[i + 1]!));
+  }
 
   // Final rounding: never round a gain ABOVE a max bound (a safe
   // solution must not cross a peak cap), then verify every constraint
-  // against the FULL budget with tolerance.
+  // strictly against budgetLu (workingBudget already holds the rounding margin).
   const rounded = g.map((value, i) => {
     const r = Number(value.toFixed(2));
     if (r > hi[i]! + 1e-9) {
@@ -629,7 +682,10 @@ export function solveSequenceGains(
   let allWithin: boolean | null = true;
   for (let i = 0; i + 1 < n; i += 1) {
     const d = joins[i]?.ungainedDifferenceLu;
-    if (d == null || !Number.isFinite(d)) {
+    const b = joins[i]?.bodyDifferenceLu;
+    const hasD = d != null && Number.isFinite(d);
+    const hasB = b != null && Number.isFinite(b);
+    if (!hasD && !hasB) {
       joinOutcomes.push({
         index: i,
         ungainedDifferenceLu: null,
@@ -638,14 +694,18 @@ export function solveSequenceGains(
       });
       continue;
     }
-    const step = Number((d + (rounded[i + 1]! - rounded[i]!)).toFixed(2));
-    const within = Math.abs(step) <= budgetLu + 0.011;
+    const gainDelta = rounded[i + 1]! - rounded[i]!;
+    const step = hasD ? Number((d + gainDelta).toFixed(2)) : null;
+    const bodyStep = hasB ? Number((b + gainDelta).toFixed(2)) : null;
+    const withinSolo = step == null || Math.abs(step) <= budgetLu + 1e-9;
+    const withinBody = bodyStep == null || Math.abs(bodyStep) <= budgetLu + 1e-9;
+    const within = withinSolo && withinBody;
     if (!within) {
       allWithin = false;
     }
     joinOutcomes.push({
       index: i,
-      ungainedDifferenceLu: d,
+      ungainedDifferenceLu: hasD ? d : null,
       predictedStepLu: step,
       withinBudget: within,
     });

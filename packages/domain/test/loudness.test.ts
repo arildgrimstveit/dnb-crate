@@ -433,4 +433,54 @@ describe("L04 sequence constraint solver", () => {
     expect(solved.unknownJoins).toEqual([0]);
     expect(solved.unknownEntries).toEqual([1]);
   });
+
+  it("strictly meets budgetLu after rounding (never 2.01 LU) on tight chains", () => {
+    // 10-entry chain whose feasible corridor is narrow (every join requires
+    // exact propagation); rounded gains must keep every step <= 2.00 LU.
+    const entries = Array.from({ length: 10 }, (_, i) => ({
+      id: `t${i}`,
+      bodyLufs: i % 2 === 0 ? -6 : -13,
+      truePeakDb: i === 9 ? 1.5 : -1,
+    }));
+    const joins = Array.from({ length: 9 }, (_, i) => ({
+      ungainedDifferenceLu: i % 2 === 0 ? -5.9 : 5.9,
+    }));
+    const solved = solveSequenceGains(entries, joins, { budgetLu: 2, aimLu: 1 });
+    expect(solved.status).toBe("solved");
+    for (const join of solved.joins) {
+      expect(join.withinBudget).toBe(true);
+      expect(Math.abs(join.predictedStepLu!)).toBeLessThanOrEqual(2);
+    }
+  });
+
+  it("intersects optional bodyDifferenceLu constraint with the solo step constraint", () => {
+    // Solo difference is -2 LU (easy on its own), but the incoming body is
+    // +4 LU louder than outgoing solo: no static gain can keep BOTH solo and
+    // body within +/-2 LU (spread = 6 LU > 4 LU).
+    const infeasible = solveSequenceGains(
+      [
+        { id: "a", bodyLufs: -8, truePeakDb: -1 },
+        { id: "b", bodyLufs: -8, truePeakDb: -1 },
+      ],
+      [{ ungainedDifferenceLu: -2, bodyDifferenceLu: 4 }],
+      { budgetLu: 2 },
+    );
+    expect(infeasible.status).toBe("unsatisfiable");
+    expect(infeasible.blocking!.kind).toBe("local-window");
+
+    // When solo (-3) and body (-1) differ by 2 LU, g_b - g_a = +2 satisfies
+    // BOTH within +/-1 LU!
+    const feasible = solveSequenceGains(
+      [
+        { id: "a", bodyLufs: -8, truePeakDb: -1 },
+        { id: "b", bodyLufs: -8, truePeakDb: -1 },
+      ],
+      [{ ungainedDifferenceLu: -3, bodyDifferenceLu: -1 }],
+      { budgetLu: 2 },
+    );
+    expect(feasible.status).toBe("solved");
+    const delta = feasible.gains[1]!.gainDb - feasible.gains[0]!.gainDb;
+    expect(Math.abs(-3 + delta)).toBeLessThanOrEqual(2);
+    expect(Math.abs(-1 + delta)).toBeLessThanOrEqual(2);
+  });
 });
