@@ -1,0 +1,137 @@
+{
+  "schemaVersion": 1,
+  "runId": "20261209T053517Z-460013c-cold-standard-demo",
+  "createdAt": "2026-12-09T05:35:49.382Z",
+  "suite": "cold-standard-demo",
+  "mode": "cold",
+  "split": "cold",
+  "milestone": null,
+  "git": {
+    "sha": "460013ce0dc6ca2a98f8f254786c8a835e36e809",
+    "shortSha": "460013c",
+    "dirty": true
+  },
+  "versions": {
+    "appVersion": "0.5.0",
+    "dspAnalyzerVersion": "3.13.0",
+    "audioEngineId": "float-r3-lr4-join-v4",
+    "rendererVersion": "6.14.2",
+    "joinResolutionPolicyVersion": 2,
+    "loudnessMeasurementPolicyId": "output-curve-v1"
+  },
+  "binaries": {
+    "ffmpegVersion": "N-125875-g5d4d3bdc61-20260731",
+    "ffprobeVersion": "N-125875-g5d4d3bdc61-20260731",
+    "rubberbandSha256": "d26d81e20f48ea33070e638f58bdeb6a61ce7f0946d8f2629f30441caa2905d1"
+  },
+  "catalog": {
+    "snapshotSha256": null,
+    "trackCount": 6,
+    "poolTrackCount": 6,
+    "analysisIdentityHash": null
+  },
+  "requests": [
+    {
+      "cellId": "standard-demo",
+      "seed": 101,
+      "durationMinutes": 6,
+      "mood": null,
+      "arc": "steady",
+      "poolSize": 6,
+      "outcome": "verified",
+      "workflowStatus": "succeeded",
+      "blockingCodes": [],
+      "planFingerprint": "c05a5fbe17b2c0b04e0e14581a99139c639e8ad1dd3a41c8998a9a1fc8f59ac5",
+      "fingerprintReproduced": true,
+      "plannedDurationMs": 304821,
+      "renderedDurationMs": 304821,
+      "plannedDurationErrorMs": -55179,
+      "renderedDurationErrorMs": 0,
+      "trackCount": 2,
+      "distinctTrackIds": [
+        "d75b26a6-9622-4f42-9803-2bf0eac2c1b0",
+        "49764fbb-aa06-4c70-8e79-819ae452f97a"
+      ],
+      "distinctArtistKeys": ["synth artist 3", "synth artist 6"],
+      "pairKeys": ["d75b26a6-9622-4f42-9803-2bf0eac2c1b0->49764fbb-aa06-4c70-8e79-819ae452f97a"],
+      "repairAttempts": 0,
+      "joins": [
+        {
+          "order": 0,
+          "outgoingTitle": "Roller 3",
+          "incomingTitle": "Roller 6",
+          "template": "phrase_mix",
+          "barCount": 16,
+          "storedGridResidualMs": 0,
+          "plannedLevelStepLu": 0,
+          "measuredLevelStepLu": 0,
+          "levelStepStatus": "pass",
+          "predictedEndpointStepLu": 0,
+          "predictedMinusMeasuredLu": 0,
+          "overlapExcursionLu": null,
+          "bodyStepLu": 0,
+          "fallbackReason": null,
+          "probeStatus": "pass",
+          "probeReason": null,
+          "intervention": false
+        }
+      ],
+      "invariants": {
+        "contractGainMatchesEntry": true,
+        "everyUnmeasuredHasReason": true,
+        "violations": []
+      },
+      "timingsMs": {
+        "total": 30295,
+        "plan": null,
+        "render": null,
+        "check": 1468
+      },
+      "diskBytes": {
+        "peakScratch": 27889184,
+        "output": 27889184
+      },
+      "planId": "f8e11953-892a-4fc5-a92e-d6f1d64ce953",
+      "renderJobId": "8fabc270-0771-4077-9cdf-aeb10746a420",
+      "listenKept": false,
+      "commandsUsed": 1
+    }
+  ],
+  "totals": {
+    "requestsAttempted": 1,
+    "verifiedCount": 1,
+    "verifiedMixRate": 1,
+    "outcomes": {
+      "verified": 1,
+      "checkFailed": 0,
+      "planBlocked": 0,
+      "renderFailed": 0,
+      "infrastructure": 0
+    },
+    "joinsTotal": 1,
+    "interventionJoins": 0,
+    "interventionRate": 0,
+    "levelPassJoins": 1,
+    "levelReviewJoins": 0,
+    "levelFailJoins": 0,
+    "levelUnmeasuredJoins": 0,
+    "worstAbsLevelStepLu": 0,
+    "probePassJoins": 1,
+    "probeReviewJoins": 0,
+    "probeFailJoins": 0,
+    "probeUnmeasuredJoins": 0,
+    "distinctTracksUsed": 2,
+    "distinctArtistsUsed": 2,
+    "repeatedTracks": 0,
+    "repeatedPairs": 0,
+    "repeatedArtists": 0,
+    "poolCoverage": 0.3333,
+    "medianPlannedDurationErrorMs": 55179,
+    "medianRenderedDurationErrorMs": 0,
+    "totalRuntimeMs": 34239,
+    "p95RequestRuntimeMs": 30295,
+    "peakScratchBytes": 27889184,
+    "totalOutputBytes": 27889184,
+    "invariantViolations": 0
+  }
+}

@@ -1,0 +1,191 @@
+{
+  "schemaVersion": 1,
+  "description": "W1.3 repeatable benchmark request matrix spanning moods, energy arcs, durations, pool sizes, and difficulty strata with disjoint tuning/holdout seeds.",
+  "seeds": {
+    "tuning": [101, 102],
+    "holdout": [9001, 9002]
+  },
+  "tolerances": {
+    "maxVerifiedRateDrop": 0.05,
+    "maxInterventionRateIncrease": 0.05,
+    "maxCoverageDrop": 0.05,
+    "maxP95RuntimeMultiplier": 2.0,
+    "maxP95RuntimeGraceMs": 10000
+  },
+  "arcs": {
+    "steady": [
+      { "atFraction": 0, "targetEnergy": 6 },
+      { "atFraction": 1, "targetEnergy": 6 }
+    ],
+    "build": [
+      { "atFraction": 0, "targetEnergy": 4 },
+      { "atFraction": 1, "targetEnergy": 9 }
+    ],
+    "peak-hour": [
+      { "atFraction": 0, "targetEnergy": 6 },
+      { "atFraction": 0.65, "targetEnergy": 9 },
+      { "atFraction": 1, "targetEnergy": 7 }
+    ],
+    "liquid-hour": [
+      { "atFraction": 0, "targetEnergy": 4 },
+      { "atFraction": 0.55, "targetEnergy": 7 },
+      { "atFraction": 1, "targetEnergy": 5 }
+    ]
+  },
+  "cells": [
+    {
+      "id": "default-15-full",
+      "mood": null,
+      "arc": "peak-hour",
+      "durationMinutes": 15,
+      "pool": "full"
+    },
+    {
+      "id": "default-30-full",
+      "mood": null,
+      "arc": "build",
+      "durationMinutes": 30,
+      "pool": "full"
+    },
+    {
+      "id": "default-60-full",
+      "mood": null,
+      "arc": "peak-hour",
+      "durationMinutes": 60,
+      "pool": "full"
+    },
+    {
+      "id": "liquid-15-full",
+      "mood": "liquid",
+      "arc": "liquid-hour",
+      "durationMinutes": 15,
+      "pool": "full"
+    },
+    {
+      "id": "liquid-30-full",
+      "mood": "liquid",
+      "arc": "liquid-hour",
+      "durationMinutes": 30,
+      "pool": "full"
+    },
+    {
+      "id": "liquid-60-full",
+      "mood": "liquid",
+      "arc": "liquid-hour",
+      "durationMinutes": 60,
+      "pool": "full"
+    },
+    {
+      "id": "rolling-15-full",
+      "mood": "rolling",
+      "arc": "steady",
+      "durationMinutes": 15,
+      "pool": "full"
+    },
+    {
+      "id": "rolling-30-full",
+      "mood": "rolling",
+      "arc": "build",
+      "durationMinutes": 30,
+      "pool": "full"
+    },
+    {
+      "id": "dark-15-full",
+      "mood": "dark",
+      "arc": "steady",
+      "durationMinutes": 15,
+      "pool": "full"
+    },
+    {
+      "id": "dark-30-full",
+      "mood": "dark",
+      "arc": "peak-hour",
+      "durationMinutes": 30,
+      "pool": "full"
+    },
+    {
+      "id": "heavy-15-full",
+      "mood": "heavy",
+      "arc": "peak-hour",
+      "durationMinutes": 15,
+      "pool": "full"
+    },
+    {
+      "id": "heavy-30-full",
+      "mood": "heavy",
+      "arc": "peak-hour",
+      "durationMinutes": 30,
+      "pool": "full"
+    },
+    {
+      "id": "default-15-p25",
+      "mood": null,
+      "arc": "steady",
+      "durationMinutes": 15,
+      "pool": "size:25"
+    },
+    {
+      "id": "default-15-p60",
+      "mood": null,
+      "arc": "build",
+      "durationMinutes": 15,
+      "pool": "size:60"
+    },
+    {
+      "id": "default-30-p60",
+      "mood": null,
+      "arc": "peak-hour",
+      "durationMinutes": 30,
+      "pool": "size:60"
+    },
+    {
+      "id": "liquid-15-p60",
+      "mood": "liquid",
+      "arc": "liquid-hour",
+      "durationMinutes": 15,
+      "pool": "size:60"
+    },
+    {
+      "id": "default-30-p150",
+      "mood": null,
+      "arc": "peak-hour",
+      "durationMinutes": 30,
+      "pool": "size:150"
+    },
+    {
+      "id": "default-60-p150",
+      "mood": null,
+      "arc": "build",
+      "durationMinutes": 60,
+      "pool": "size:150"
+    },
+    {
+      "id": "hard-mixed-bpm-15",
+      "mood": null,
+      "arc": "steady",
+      "durationMinutes": 15,
+      "pool": "difficulty:mixed-bpm"
+    },
+    {
+      "id": "hard-loudness-outliers-15",
+      "mood": null,
+      "arc": "steady",
+      "durationMinutes": 15,
+      "pool": "difficulty:loudness-outliers"
+    },
+    {
+      "id": "hard-late-drops-15",
+      "mood": null,
+      "arc": "build",
+      "durationMinutes": 15,
+      "pool": "difficulty:late-drops"
+    },
+    {
+      "id": "hard-low-stability-15",
+      "mood": null,
+      "arc": "steady",
+      "durationMinutes": 15,
+      "pool": "difficulty:low-stability"
+    }
+  ]
+}
