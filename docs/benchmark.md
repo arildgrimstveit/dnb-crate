@@ -29,9 +29,13 @@ This repository evaluates mix-planning and rendering changes on three separate e
 - Frozen at: `2026-12-09` (git `460013c`, seed `20261018`, fraction `0.30`)
 - Manifest SHA-256: `17275e5a21e3842f5da4efd2bb597c94b542112e286fccc41da6a515401c7a67`
 - Counts: `631` total tracks (`338` tuning / `293` holdout), `729` canonical artists (`208` holdout), `627` recording families (`290` holdout)
-- Initial smoke evidence:
+- Initial baseline evidence (`W1.8`):
   - Cold synthetic demo (`standard-demo`, 6 min): `1/1` verified in `34 s`, `0` interventions, `0.00 LU` step, `0` invariant violations.
-  - Warm tuning smoke (`default-15-full`, seeds `101` & `102`): `2/2` verified (`8` joins, `0` interventions, `8/8` level pass, worst `2.00 LU`, `0` invariant violations, full `planFingerprint` reproduced). Full tuning + baseline holdout run (`W1.8`) ready to execute via the commands below.
+  - Focused 13-cell warm tuning baseline (`tools/reports/benchmark/warm-tuning/20261209T062932Z-5546c63-warm-tuning.json`, commit `5546c63`, 13 cells × seed `101` spanning all 5 moods, 4 arcs, 15/30 min durations, 25/60/full pools, and all 4 hard strata):
+    - **`verifiedMixRate`: `15.4%` (`2/13` verified, `10` check-failed, `1` plan-blocked on `hard-low-stability-15`, `0` infra/render errors)**
+    - **Joins:** `65` total, **`23` interventions (`35.4%`)**, `0` invariant violations, `planFingerprint` reproduced.
+    - **Failure breakdown across the 23 intervention joins:** `5` stored-grid residuals `> 40 ms` (`140 ms`, all `Girl In The Fire -> Rendezvous`), `9` measured endpoint steps `> 2 LU` (`5` severe `> 3 LU`, worst `-6.7 LU`, predicted within `0.0–0.2 LU` — shipped because selection did not gate loudness feasibility), `15` mid-overlap excursions (`-3.2` to `-9.1 LU`), `0` body blasts.
+    - **Diversity & runtime:** `47` distinct tracks / `42` distinct artists (`13.9%` tuning pool coverage), p95 request runtime `210 s`, total `30.7 min`.
 
 ## Commands
 
