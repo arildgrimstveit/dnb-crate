@@ -212,4 +212,63 @@ describe("W2.3 joint candidate join search", () => {
     });
     expect(again).toBe(chosen);
   });
+
+  it("models unity-sum 2-band bass handover and catches pre-handover bass-cut holes", () => {
+    const dur = Math.round(32 * BAR_MS);
+    const ovStart = Math.round(8 * BAR_MS);
+    const ovEnd = Math.round(24 * BAR_MS);
+    const steady = constantSeries(-8, { durationMs: dur, firstFrameMs: 0 });
+    // Two steady -8 LUFS decks sum to exact 0.00 LU excursion across all 16 bars.
+    expect(
+      predictCombinedOverlapExcursionLu({
+        outgoingSeries: steady,
+        incomingSeries: steady,
+        outgoingOverlapStartMs: ovStart,
+        outgoingOverlapEndMs: ovEnd,
+        incomingOverlapStartMs: ovStart,
+        incomingOverlapEndMs: ovEnd,
+        barCount: 16,
+        outgoingSoloLufs: -8,
+        incomingSoloLufs: -8,
+        outgoingGainDb: 0,
+        incomingGainDb: 0,
+        lowHandoverFrac: 0.75,
+      }),
+    ).toBe(0);
+
+    // Outgoing collapses to -19 LUFS at bar 10 (before lowHandoverFrac = 0.75)
+    // while incoming is -9.5 LUFS with its low band still cut -> catches hole < -3 LU.
+    const collapsingOut = constantSeries(null, {
+      durationMs: dur,
+      firstFrameMs: 0,
+      segments: [
+        { fromMs: 0, lufs: -8 },
+        { fromMs: Math.round((8 + 9) * BAR_MS), lufs: -19 },
+      ],
+    });
+    const slightlyQuietIn = constantSeries(null, {
+      durationMs: dur,
+      firstFrameMs: 0,
+      segments: [
+        { fromMs: 0, lufs: -9.5 },
+        { fromMs: ovEnd, lufs: -8 },
+      ],
+    });
+    const hole = predictCombinedOverlapExcursionLu({
+      outgoingSeries: collapsingOut,
+      incomingSeries: slightlyQuietIn,
+      outgoingOverlapStartMs: ovStart,
+      outgoingOverlapEndMs: ovEnd,
+      incomingOverlapStartMs: ovStart,
+      incomingOverlapEndMs: ovEnd,
+      barCount: 16,
+      outgoingSoloLufs: -8,
+      incomingSoloLufs: -8,
+      outgoingGainDb: 0,
+      incomingGainDb: 0,
+      lowHandoverFrac: 0.75,
+    });
+    expect(hole).not.toBeNull();
+    expect(hole!).toBeLessThan(-3);
+  });
 });

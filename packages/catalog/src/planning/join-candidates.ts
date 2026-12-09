@@ -4,6 +4,8 @@ import {
   LOUDNESS_STEP_VERIFY_BUDGET_LU,
   PLANNER_GROOVE_STRUCTURAL_CONFLICT_GAP,
   RENDER_CHECK_RESIDUAL_FAIL_MS,
+  chooseMixIntent,
+  defaultLowHandoverBar,
   hashSeed,
   outputToSourceMs,
   phraseDurationMs,
@@ -29,6 +31,14 @@ export const PLANNER_JOIN_MAX_CANDIDATES = 16;
 export const PLANNER_JOIN_MAX_BAKES = 12;
 export const PLANNER_JOIN_NEAR_BEST_MARGIN = 0.08;
 export const COMBINED_OVERLAP_EXCURSION_LU = 3;
+/**
+ * Two-band unity-sum power shares for DnB phrase_mix/bass_swap blends
+ * (220 Hz crossover): only one deck carries the low band (<220 Hz) at any
+ * bar while mids/highs crossfade smoothly, so `wOut + wIn === 1.0` holds
+ * identically across the overlap with zero artificial mid-blend boost.
+ */
+const LOW_BAND_POWER_SHARE = 0.44;
+const HIGH_BAND_POWER_SHARE = 1 - LOW_BAND_POWER_SHARE;
 const DRUMMED_HEAD_FLOOR = 0.1;
 
 export type JoinCandidateTrack = WindowTrack & {
@@ -152,6 +162,49 @@ export function pairLoudnessFeasible(input: {
   };
 }
 
+export function effectiveLowHandoverFrac(input: {
+  barCount: number;
+  phraseShape?: "complementary" | "sequential" | "landing" | null;
+  exitKind?: string | null;
+  lowHandoverBar?: number | null;
+  mixInMs?: number | null;
+  incomingDropMs?: number | null;
+  barMs?: number | null;
+  transitionType?: string | null;
+}): number {
+  const bars = Math.max(1, input.barCount);
+  if (input.phraseShape === "landing" || input.exitKind === "dropLanding") {
+    if (
+      input.incomingDropMs != null &&
+      input.mixInMs != null &&
+      input.barMs != null &&
+      input.barMs > 0
+    ) {
+      const dropBar = (input.incomingDropMs - input.mixInMs) / input.barMs;
+      if (Number.isFinite(dropBar) && dropBar > 0.5) {
+        return Math.min(1, Math.max(0.5, dropBar / bars));
+      }
+    }
+    return 1;
+  }
+  if (
+    input.lowHandoverBar != null &&
+    Number.isFinite(input.lowHandoverBar) &&
+    input.lowHandoverBar > 0
+  ) {
+    return Math.min(1, Math.max(0.1, input.lowHandoverBar / bars));
+  }
+  if (input.transitionType === "bass_swap") {
+    return 0.5;
+  }
+  const intent = chooseMixIntent({
+    phraseShape: input.phraseShape ?? undefined,
+    exitKind: input.exitKind ?? undefined,
+  });
+  const clampedBars: PhraseBarCount = bars >= 32 ? 32 : bars >= 16 ? 16 : 8;
+  return defaultLowHandoverBar(clampedBars, intent) / clampedBars;
+}
+
 /**
  * Predict bar-by-bar blended overlap excursion beyond ±3 LU outside the
  * endpoint envelope (matching L05's overlap hole/swell gate). Uses power-sum
@@ -172,6 +225,8 @@ export function predictCombinedOverlapExcursionLu(input: {
   incomingSoloLufs: number | null;
   outgoingGainDb: number;
   incomingGainDb: number;
+  /** Fraction of the overlap at which bass switches from outgoing to incoming (default 0.75). */
+  lowHandoverFrac?: number;
 }): number | null {
   if (
     !input.outgoingSeries ||
@@ -187,6 +242,10 @@ export function predictCombinedOverlapExcursionLu(input: {
   if (outSpan <= 0 || inSpan <= 0) {
     return null;
   }
+  const lowHandoverFrac =
+    input.lowHandoverFrac != null && Number.isFinite(input.lowHandoverFrac)
+      ? Math.max(0.1, Math.min(1, input.lowHandoverFrac))
+      : 0.75;
   const outSolo = input.outgoingSoloLufs + input.outgoingGainDb;
   const inSolo = input.incomingSoloLufs + input.incomingGainDb;
   const envLow = Math.min(outSolo, inSolo);
@@ -208,14 +267,20 @@ export function predictCombinedOverlapExcursionLu(input: {
       continue;
     }
     measuredBars += 1;
-    // Complementary equal-power crossfade profile: outgoing holds early,
-    // fades in the second half; incoming rises from bar 0 and reaches full
-    // presence by the handover.
+    // Exact unity-sum two-band crossfade matching phrase_mix / bass_swap:
+    // outgoing holds the low band until lowHandoverFrac, incoming takes it
+    // from lowHandoverFrac onward, while mids/highs crossfade cos^2 + sin^2.
     const t = (bar + 0.5) / input.barCount;
-    const outFade = Math.max(0, Math.min(1, (t - 0.15) / 0.85));
-    const inFade = Math.max(0, Math.min(1, t / 0.85));
-    const wOut = Math.cos((Math.PI / 2) * outFade) ** 2;
-    const wIn = Math.sin((Math.PI / 2) * inFade) ** 2;
+    const outHigh = Math.cos((Math.PI / 2) * t) ** 2;
+    const inHigh = Math.sin((Math.PI / 2) * t) ** 2;
+    const wOut =
+      t < lowHandoverFrac
+        ? LOW_BAND_POWER_SHARE + HIGH_BAND_POWER_SHARE * outHigh
+        : HIGH_BAND_POWER_SHARE * outHigh;
+    const wIn =
+      t < lowHandoverFrac
+        ? HIGH_BAND_POWER_SHARE * inHigh
+        : LOW_BAND_POWER_SHARE + HIGH_BAND_POWER_SHARE * inHigh;
     const pOut =
       outRead?.medianLufs != null
         ? wOut * Math.pow(10, (outRead.medianLufs + input.outgoingGainDb) / 10)
@@ -484,6 +549,14 @@ export function selectBestJoinCandidate(
         } else {
           // Prefer smaller residual step and less extreme gain adjustments.
           loudnessBonus += Math.max(0, 0.5 - Math.abs(pairCheck.bestStepLu) * 0.2);
+          const lowHandoverFrac = effectiveLowHandoverFrac({
+            barCount: baked.barCount,
+            phraseShape: baked.phraseShape,
+            exitKind: baked.exitKind,
+            mixInMs: baked.mixInMs,
+            incomingDropMs: baked.incomingDropMs,
+            barMs,
+          });
           combinedExcursion = predictCombinedOverlapExcursionLu({
             outgoingSeries: options.outgoingSeries ?? null,
             incomingSeries: options.incomingSeries ?? null,
@@ -496,6 +569,7 @@ export function selectBestJoinCandidate(
             incomingSoloLufs: profile.regions.incomingSolo.medianLufs,
             outgoingGainDb: pairCheck.suggestedOutGainDb,
             incomingGainDb: pairCheck.suggestedInGainDb,
+            lowHandoverFrac,
           });
           if (
             combinedExcursion != null &&

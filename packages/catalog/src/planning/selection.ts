@@ -12,7 +12,12 @@ import {
 
 import { verifiesAppliedRecipe } from "./applied-recipe.ts";
 import { planSequenceGains } from "./gain-plan.ts";
-import { COMBINED_OVERLAP_EXCURSION_LU, type JoinCandidateMemo } from "./join-candidates.ts";
+import {
+  COMBINED_OVERLAP_EXCURSION_LU,
+  effectiveLowHandoverFrac,
+  predictCombinedOverlapExcursionLu,
+  type JoinCandidateMemo,
+} from "./join-candidates.ts";
 import { buildEntries, playableMs, type TimelineAnalysis } from "./timeline.ts";
 import type { RecipeRecallLookup } from "./recall.ts";
 import type { CompiledPlanningConstraints } from "./constraints.ts";
@@ -307,6 +312,72 @@ export function makeSelectionQualityCheck(input: {
         });
         if (solved.status === "unsatisfiable") {
           return "LOUDNESS_CHAIN_INFEASIBLE";
+        }
+        // Re-check combined overlap excursion under the ACTUAL solved chain
+        // gains (not just the isolated pair's suggested gains) so chain-level
+        // gain shifts never expose a mid-overlap hole or swell > 3 LU.
+        const solvedGainByEntryId = new Map(solved.gains.map((g) => [g.entryId, g.gainDb]));
+        for (let i = 0; i + 1 < entries.length; i += 1) {
+          const outgoing = entries[i]!;
+          const incoming = entries[i + 1]!;
+          const transition = outgoing.transitionToNext;
+          if (
+            !transition ||
+            (transition.type !== "phrase_mix" && transition.type !== "bass_swap")
+          ) {
+            continue;
+          }
+          const req = compiled.constraintFor(outgoing.trackId, incoming.trackId);
+          if (req?.allowQualityException) continue;
+          const prof = solved.profiles[i];
+          if (!prof) continue;
+          const barCount =
+            typeof transition.parameters.barCount === "number" &&
+            transition.parameters.barCount >= 1
+              ? Math.round(transition.parameters.barCount)
+              : barMs != null && barMs > 0
+                ? Math.max(1, Math.round(transition.durationMs / barMs))
+                : 16;
+          const lowHandoverFrac = effectiveLowHandoverFrac({
+            barCount,
+            phraseShape:
+              transition.parameters.phraseShape === "complementary" ||
+              transition.parameters.phraseShape === "sequential" ||
+              transition.parameters.phraseShape === "landing"
+                ? transition.parameters.phraseShape
+                : null,
+            lowHandoverBar:
+              typeof transition.parameters.lowHandoverBar === "number"
+                ? transition.parameters.lowHandoverBar
+                : null,
+            mixInMs:
+              typeof transition.parameters.mixInMs === "number"
+                ? transition.parameters.mixInMs
+                : null,
+            incomingDropMs:
+              typeof transition.parameters.incomingDropMs === "number"
+                ? transition.parameters.incomingDropMs
+                : null,
+            barMs,
+            transitionType: transition.type,
+          });
+          const exc = predictCombinedOverlapExcursionLu({
+            outgoingSeries: seriesByTrackId.get(outgoing.trackId) ?? null,
+            incomingSeries: seriesByTrackId.get(incoming.trackId) ?? null,
+            outgoingOverlapStartMs: prof.regions.outgoingOverlap.region.startMs,
+            outgoingOverlapEndMs: prof.regions.outgoingOverlap.region.endMs,
+            incomingOverlapStartMs: prof.regions.incomingOverlap.region.startMs,
+            incomingOverlapEndMs: prof.regions.incomingOverlap.region.endMs,
+            barCount,
+            outgoingSoloLufs: prof.regions.outgoingSolo.medianLufs,
+            incomingSoloLufs: prof.regions.incomingSolo.medianLufs,
+            outgoingGainDb: solvedGainByEntryId.get(outgoing.id) ?? outgoing.gainDb,
+            incomingGainDb: solvedGainByEntryId.get(incoming.id) ?? incoming.gainDb,
+            lowHandoverFrac,
+          });
+          if (exc != null && Math.abs(exc) > COMBINED_OVERLAP_EXCURSION_LU) {
+            return "OVERLAP_EXCURSION";
+          }
         }
       }
     }

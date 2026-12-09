@@ -1195,13 +1195,7 @@
         "04538029-c80e-4afb-9205-3d85d86032e3",
         "ea54b8dc-ac8f-4f61-a236-6e2e6a280a47"
       ],
-      "distinctArtistKeys": [
-        "auris",
-        "l8 fee",
-        "dualistic",
-        "kove",
-        "pendulum"
-      ],
+      "distinctArtistKeys": ["auris", "l8 fee", "dualistic", "kove", "pendulum"],
       "pairKeys": [
         "ae980c65-4c4f-4f7e-90be-959890445210->79e39f26-4032-40ff-b42d-4fa230421fcf",
         "79e39f26-4032-40ff-b42d-4fa230421fcf->d28c2dba-7f52-4bfd-bd8d-d731b98866c4",
@@ -1315,9 +1309,7 @@
       "poolSize": 25,
       "outcome": "plan-blocked",
       "workflowStatus": "blocked",
-      "blockingCodes": [
-        "PLAN_NOT_READY"
-      ],
+      "blockingCodes": ["PLAN_NOT_READY"],
       "planFingerprint": "47037590c10970957c902656f35a346b3b301dd8d8216dc3d22c542c2c5a47f6",
       "fingerprintReproduced": null,
       "plannedDurationMs": null,
@@ -1330,11 +1322,7 @@
         "87990436-6d7c-4904-9d82-7af11d003b61",
         "18d00e4f-bf36-41f0-95df-af69537382ad"
       ],
-      "distinctArtistKeys": [
-        "loadstar",
-        "kove, dimension",
-        "maduk and lachi"
-      ],
+      "distinctArtistKeys": ["loadstar", "kove, dimension", "maduk and lachi"],
       "pairKeys": [
         "02f694f3-8c82-4a20-a6d3-5d6388ba1bb2->87990436-6d7c-4904-9d82-7af11d003b61",
         "87990436-6d7c-4904-9d82-7af11d003b61->18d00e4f-bf36-41f0-95df-af69537382ad"
@@ -1369,10 +1357,7 @@
       "poolSize": 60,
       "outcome": "check-failed",
       "workflowStatus": "failed",
-      "blockingCodes": [
-        "LOUDNESS_STEP_UNVERIFIED",
-        "LOUDNESS_REPAIR_BLOCKED"
-      ],
+      "blockingCodes": ["LOUDNESS_STEP_UNVERIFIED", "LOUDNESS_REPAIR_BLOCKED"],
       "planFingerprint": "301c595b179d9bb2964e1cf35632ad7d07ac06126f181a1dad3979e6238d476f",
       "fingerprintReproduced": null,
       "plannedDurationMs": 1793714,
@@ -1639,9 +1624,7 @@
       "poolSize": 47,
       "outcome": "plan-blocked",
       "workflowStatus": "blocked",
-      "blockingCodes": [
-        "PLAN_NOT_READY"
-      ],
+      "blockingCodes": ["PLAN_NOT_READY"],
       "planFingerprint": "c19f95687cc117878e437a905f04e08f2c41a0cd9fd7d63b62750a1a25c676df",
       "fingerprintReproduced": null,
       "plannedDurationMs": null,
@@ -1654,11 +1637,7 @@
         "d1bb16c0-12a4-4736-80fe-e29d5901cde1",
         "4e4e0f74-62ae-4bac-b5a7-a49ede15c858"
       ],
-      "distinctArtistKeys": [
-        "netsky",
-        "murdock",
-        "technimatic and pat fulgoni"
-      ],
+      "distinctArtistKeys": ["netsky", "murdock", "technimatic and pat fulgoni"],
       "pairKeys": [
         "38587f94-1dca-42d3-8933-6e15ddd678e9->d1bb16c0-12a4-4736-80fe-e29d5901cde1",
         "d1bb16c0-12a4-4736-80fe-e29d5901cde1->4e4e0f74-62ae-4bac-b5a7-a49ede15c858"
@@ -1693,10 +1672,7 @@
       "poolSize": 60,
       "outcome": "check-failed",
       "workflowStatus": "failed",
-      "blockingCodes": [
-        "LOUDNESS_STEP_UNVERIFIED",
-        "LOUDNESS_REPAIR_BLOCKED"
-      ],
+      "blockingCodes": ["LOUDNESS_STEP_UNVERIFIED", "LOUDNESS_REPAIR_BLOCKED"],
       "planFingerprint": "c9a88ecea828136a17add88e386876c71e49137e918bc7213534bff5d77e254e",
       "fingerprintReproduced": null,
       "plannedDurationMs": 890089,
@@ -1809,9 +1785,7 @@
       "poolSize": 60,
       "outcome": "plan-blocked",
       "workflowStatus": "blocked",
-      "blockingCodes": [
-        "PLAN_NOT_READY"
-      ],
+      "blockingCodes": ["PLAN_NOT_READY"],
       "planFingerprint": "db9a088f4a035f6b971ea778910a36dd79940728e5654207ace2dfa137076cbe",
       "fingerprintReproduced": null,
       "plannedDurationMs": null,
@@ -1869,9 +1843,7 @@
       "poolSize": 60,
       "outcome": "plan-blocked",
       "workflowStatus": "blocked",
-      "blockingCodes": [
-        "PLAN_NOT_READY"
-      ],
+      "blockingCodes": ["PLAN_NOT_READY"],
       "planFingerprint": "7032f7589ed24e74f2ef5af270ce060c577e9738cd527119925f4e61ad564068",
       "fingerprintReproduced": null,
       "plannedDurationMs": null,

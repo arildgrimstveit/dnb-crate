@@ -16,7 +16,10 @@ import {
   type CreateSetPlanInput,
   type CreateSetPlanResult,
 } from "@dnb-crate/domain";
-import { attemptWorkflowResidualRepair } from "./planning/join-repair.ts";
+import {
+  attemptWorkflowLoudnessWindowRepair,
+  attemptWorkflowResidualRepair,
+} from "./planning/join-repair.ts";
 import { buildFinalMixReport } from "./render/mix-report.ts";
 import type { CatalogService } from "./service.ts";
 import type { TrackRepository } from "./repository.ts";
@@ -698,10 +701,11 @@ export class MixWorkflowCoordinator {
         };
         row.loudnessRepairs = [...repairAttempts, attempt];
         const verifyPreview = async (
+          planId: string,
           transitionId: string,
         ): Promise<"pass" | "review" | "fail" | "unmeasured" | "unavailable"> => {
           const preview = await this.service.createTransitionPreview({
-            setPlanId: row.planId!,
+            setPlanId: planId,
             transitionId,
           });
           const previewDone = await this.service.waitForRenderJob(preview.job.id, 180_000);
@@ -720,109 +724,15 @@ export class MixWorkflowCoordinator {
           attempt.previewVerdict = previewJoin?.levelStepStatus ?? "unmeasured";
           return attempt.previewVerdict;
         };
-        // L06 window remedy: iterate through ALL distinct overlap-length
-        // candidates (8 bars, 16 bars, half-duration), always starting from
-        // the clean snapshot so rejected gain/window edits never accumulate.
-        const tryWindowRemedy = async (): Promise<
-          { scheduled: true; renderJobId: string } | { scheduled: false; reason: string }
-        > => {
-          if (repairAttempts.some((prior) => prior.windowDurationMs != null)) {
-            return {
-              scheduled: false,
-              reason: "window remedy already tried in an earlier attempt",
-            };
-          }
-          restoreSnapshot();
-          const failingOrder = levelBlocked[0]!.order;
-          const basePlan = this.service.getSetPlan(row.planId!);
-          const entry = basePlan.entries[failingOrder];
-          const transition = entry?.transitionToNext ?? null;
-          if (!entry || !transition) {
-            return { scheduled: false, reason: "failing join has no editable transition" };
-          }
-          const barMs =
-            basePlan.targetBpm != null && basePlan.targetBpm > 0
-              ? (4 * 60_000) / basePlan.targetBpm
-              : (4 * 60_000) / 174;
-          const incomingEntry = basePlan.entries[failingOrder + 1] ?? null;
-          const maxOverlap = Math.min(
-            entry.sourceEndMs - entry.sourceStartMs - 2_000,
-            incomingEntry
-              ? incomingEntry.sourceEndMs - incomingEntry.sourceStartMs - 2_000
-              : entry.sourceEndMs - entry.sourceStartMs - 2_000,
-          );
-          const candidates = [
-            Math.round(8 * barMs),
-            Math.round(16 * barMs),
-            Math.round(transition.durationMs / 2),
-          ]
-            .map((ms) =>
-              Math.min(Math.max(1_000, Math.min(120_000, ms)), Math.max(1_000, maxOverlap)),
-            )
-            .filter((ms, index, all) => all.indexOf(ms) === index)
-            .filter((ms) => Math.abs(ms - transition.durationMs) >= 500);
-          if (candidates.length === 0) {
-            return { scheduled: false, reason: "no alternative overlap length available" };
-          }
-          let lastReason = "no window alternative verified";
-          for (const alternative of candidates) {
-            restoreSnapshot();
-            try {
-              this.service.updateSetPlan({
-                setPlanId: row.planId!,
-                setTransition: {
-                  entryId: entry.id,
-                  type: transition.type,
-                  durationMs: alternative,
-                },
-              });
-            } catch (error) {
-              lastReason = `window alternative ${alternative} ms was rejected by plan validation: ${error instanceof Error ? error.message : String(error)}`;
-              continue;
-            }
-            const validation = await this.service.validateSavedSetPlan(row.planId!);
-            if (!validation.valid || !validation.renderReadiness?.ready) {
-              lastReason = `window alternative ${alternative} ms failed render readiness`;
-              continue;
-            }
-            try {
-              this.service.assertPlanReadyForRender(row.planId!);
-            } catch (error) {
-              lastReason = `window alternative ${alternative} ms failed plan quality: ${error instanceof Error ? error.message : String(error)}`;
-              continue;
-            }
-            attempt.windowDurationMs = alternative;
-            const updatedTransitionId =
-              this.service.getSetPlan(row.planId!).entries[failingOrder]?.transitionToNext?.id ??
-              transition.id;
-            const verdict = await verifyPreview(updatedTransitionId);
-            if (verdict === "fail") {
-              lastReason = `window alternative ${alternative} ms still measures a severe discontinuity in preview`;
-              continue;
-            }
-            const repairRenderId = crypto.randomUUID();
-            attempt.outcome = "window-adjusted-re-render";
-            attempt.renderJobId = repairRenderId;
-            row.renderJobId = repairRenderId;
-            if (!row.renderJobIds.includes(repairRenderId)) row.renderJobIds.push(repairRenderId);
-            row.stage = "render";
-            row.progress = null;
-            row.issues.push({
-              ...this.issue(
-                "LOUDNESS_REPAIR_WINDOW_APPLIED",
-                "check",
-                `Loudness repair: gains could not fix join ${failingOrder}, so the transition was re-windowed to ${alternative} ms and preview-verified (${verdict}); re-rendering and re-checking.`,
-                "No action needed; the workflow re-verifies the repaired render before delivering.",
-              ),
-              severity: "warning",
-            });
-            return { scheduled: true, renderJobId: repairRenderId };
-          }
-          // Every window candidate failed: roll back so the saved plan stays
-          // cleanly at its pre-attempt state.
-          restoreSnapshot();
-          return { scheduled: false, reason: lastReason };
-        };
+        const tryWindowRemedy = () =>
+          attemptWorkflowLoudnessWindowRepair({
+            service: this.service,
+            row,
+            failingOrder: levelBlocked[0]!.order,
+            attempt,
+            restoreSnapshot,
+            verifyPreview,
+          });
         const currentGains = new Map(planRow.entries.map((entry) => [entry.id, entry.gainDb]));
         const gainsChanged =
           solved.status === "solved" &&
@@ -867,9 +777,9 @@ export class MixWorkflowCoordinator {
             null;
           let previewRejected: string | null = null;
           if (transitionId != null) {
-            const verdict = await verifyPreview(transitionId);
-            if (verdict === "fail") {
-              previewRejected = "the gain preview still measures a severe discontinuity";
+            const verdict = await verifyPreview(row.planId!, transitionId);
+            if (verdict !== "pass") {
+              previewRejected = `the gain preview measured ${verdict} (requires pass)`;
             }
           }
           if (previewRejected != null) {

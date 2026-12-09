@@ -798,6 +798,7 @@ export function buildEntries(
     loudnessSeries?: (trackId: string) => ProfileSeries | null;
     seed?: number | null;
     joinCandidateMemo?: JoinCandidateMemo;
+    excludeCandidateKeysByPair?: ReadonlyMap<string, ReadonlySet<string>>;
   } = {},
 ): SetPlanEntry[] {
   // Q04 (owner decision, 18 Oct): the section-aware body value is the gain
@@ -892,6 +893,7 @@ export function buildEntries(
       recall: options.recall,
       loudnessSeries: options.loudnessSeries,
       seed: options.seed,
+      excludeCandidateKeys: options.excludeCandidateKeysByPair?.get(`${track.id}->${next.id}`),
       joinCandidateMemo: options.joinCandidateMemo,
     });
     // W2.4 neighborhood revalidation: if join `index - 1` (A -> B) placed B

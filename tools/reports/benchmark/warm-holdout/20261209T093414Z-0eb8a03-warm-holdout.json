@@ -196,10 +196,7 @@
       "poolSize": 293,
       "outcome": "check-failed",
       "workflowStatus": "failed",
-      "blockingCodes": [
-        "LOUDNESS_STEP_UNVERIFIED",
-        "LOUDNESS_REPAIR_BLOCKED"
-      ],
+      "blockingCodes": ["LOUDNESS_STEP_UNVERIFIED", "LOUDNESS_REPAIR_BLOCKED"],
       "planFingerprint": "c45e493d0693c393f87ff87d3dfb79c6e4acb2104b5f01e2c938cfc0f7467bdd",
       "fingerprintReproduced": null,
       "plannedDurationMs": 1837220,
@@ -573,10 +570,7 @@
       "poolSize": 293,
       "outcome": "check-failed",
       "workflowStatus": "failed",
-      "blockingCodes": [
-        "LOUDNESS_STEP_UNVERIFIED",
-        "LOUDNESS_REPAIR_BLOCKED"
-      ],
+      "blockingCodes": ["LOUDNESS_STEP_UNVERIFIED", "LOUDNESS_REPAIR_BLOCKED"],
       "planFingerprint": "3f3e73c7ccf9a1ed59eea0e09cf3d3ae9ee0aac79017048b16fbb432131ecc43",
       "fingerprintReproduced": null,
       "plannedDurationMs": 884395,
@@ -733,10 +727,7 @@
       "poolSize": 293,
       "outcome": "check-failed",
       "workflowStatus": "failed",
-      "blockingCodes": [
-        "LOUDNESS_STEP_UNVERIFIED",
-        "LOUDNESS_REPAIR_BLOCKED"
-      ],
+      "blockingCodes": ["LOUDNESS_STEP_UNVERIFIED", "LOUDNESS_REPAIR_BLOCKED"],
       "planFingerprint": "aed7fcace8c2c0670d52223495bb4121c49fc4b145651a7f9befdef685af466d",
       "fingerprintReproduced": null,
       "plannedDurationMs": 1800312,
@@ -978,10 +969,7 @@
       "poolSize": 293,
       "outcome": "check-failed",
       "workflowStatus": "failed",
-      "blockingCodes": [
-        "LOUDNESS_STEP_UNVERIFIED",
-        "LOUDNESS_REPAIR_BLOCKED"
-      ],
+      "blockingCodes": ["LOUDNESS_STEP_UNVERIFIED", "LOUDNESS_REPAIR_BLOCKED"],
       "planFingerprint": "6ebbe9e1a2c5ad359773893ef8245543ddbb27cf0f866e59380bfa696594c8b2",
       "fingerprintReproduced": null,
       "plannedDurationMs": 921249,
@@ -1137,10 +1125,7 @@
       "poolSize": 293,
       "outcome": "check-failed",
       "workflowStatus": "failed",
-      "blockingCodes": [
-        "LOUDNESS_STEP_UNVERIFIED",
-        "LOUDNESS_REPAIR_BLOCKED"
-      ],
+      "blockingCodes": ["LOUDNESS_STEP_UNVERIFIED", "LOUDNESS_REPAIR_BLOCKED"],
       "planFingerprint": "6ebbe9e1a2c5ad359773893ef8245543ddbb27cf0f866e59380bfa696594c8b2",
       "fingerprintReproduced": null,
       "plannedDurationMs": 921249,
@@ -1609,9 +1594,7 @@
       "poolSize": 60,
       "outcome": "plan-blocked",
       "workflowStatus": "blocked",
-      "blockingCodes": [
-        "PLAN_NOT_READY"
-      ],
+      "blockingCodes": ["PLAN_NOT_READY"],
       "planFingerprint": "8659ea30e3bef2bf8af0e02881ff7e28c571b03b4d47e87dd8f67f2578f73e7d",
       "fingerprintReproduced": null,
       "plannedDurationMs": null,
@@ -1674,9 +1657,7 @@
       "poolSize": 42,
       "outcome": "plan-blocked",
       "workflowStatus": "blocked",
-      "blockingCodes": [
-        "PLAN_NOT_READY"
-      ],
+      "blockingCodes": ["PLAN_NOT_READY"],
       "planFingerprint": "52e87cbddd723a40f5b0a2cee876e9ca0bc414cefe1d731ba27f9611ccf6b56e",
       "fingerprintReproduced": null,
       "plannedDurationMs": null,
@@ -1863,9 +1844,7 @@
       "poolSize": 60,
       "outcome": "plan-blocked",
       "workflowStatus": "blocked",
-      "blockingCodes": [
-        "PLAN_NOT_READY"
-      ],
+      "blockingCodes": ["PLAN_NOT_READY"],
       "planFingerprint": "bfffc43f81cd3423a0e6e42f37a6a62ae3caee7574fd971c98089526dbb4468b",
       "fingerprintReproduced": null,
       "plannedDurationMs": null,
@@ -1923,9 +1902,7 @@
       "poolSize": 60,
       "outcome": "plan-blocked",
       "workflowStatus": "blocked",
-      "blockingCodes": [
-        "PLAN_NOT_READY"
-      ],
+      "blockingCodes": ["PLAN_NOT_READY"],
       "planFingerprint": "7032f7589ed24e74f2ef5af270ce060c577e9738cd527119925f4e61ad564068",
       "fingerprintReproduced": null,
       "plannedDurationMs": null,
