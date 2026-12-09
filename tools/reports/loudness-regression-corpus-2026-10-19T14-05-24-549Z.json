@@ -136,15 +136,8 @@
       "expected": "solved-both-budget",
       "observed": "solved-both-budget",
       "extra": {
-        "gains": [
-          -2.05,
-          -3,
-          3
-        ],
-        "steps": [
-          -1.95,
-          -1
-        ]
+        "gains": [-2.05, -3, 3],
+        "steps": [-1.95, -1]
       },
       "classification": "TRUE-POSITIVE",
       "runtimeMs": 6710
@@ -168,10 +161,7 @@
       "expected": "solved-at-cap",
       "observed": "solved-at-cap",
       "extra": {
-        "gains": [
-          -4.2,
-          -3.4
-        ],
+        "gains": [-4.2, -3.4],
         "step": -1
       },
       "classification": "TRUE-POSITIVE",

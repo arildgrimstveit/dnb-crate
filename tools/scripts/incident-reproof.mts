@@ -28,7 +28,9 @@ try {
       audioVerification: "off",
     });
     console.log(`ok (verified): ${checked.ok}`);
-    console.log(`policy: ${checked.measurementPolicy}, verdict source: ${checked.verification.source}`);
+    console.log(
+      `policy: ${checked.measurementPolicy}, verdict source: ${checked.verification.source}`,
+    );
     const steps = checked.joins
       .map((join) => `${join.order}:${join.levelStepLu ?? "null"}(${join.levelStepStatus[0]})`)
       .join(" ");
@@ -45,7 +47,9 @@ try {
         `  ${join.outgoingTitle} -> ${join.incomingTitle}: measured ${join.levelStepLu} LU [${join.levelStepStatus}] ${join.levelStepReason ?? ""}`,
       );
       if (join.predictedEndpointStepLu != null) {
-        console.log(`    predicted ${join.predictedEndpointStepLu} LU (frozen contract), delta ${join.predictedMinusMeasuredLu}`);
+        console.log(
+          `    predicted ${join.predictedEndpointStepLu} LU (frozen contract), delta ${join.predictedMinusMeasuredLu}`,
+        );
       }
     }
     console.log(`failures: ${checked.failures.length}`);

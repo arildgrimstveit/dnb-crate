@@ -21,7 +21,7 @@
  *   pnpm tsx tools/scripts/listening-kit.mts [renderJobId ...]
  * Without ids, uses the three incident renders.
  */
-import { mkdir, writeFile } from "node:fs/promises";
+import { mkdir, unlink, writeFile } from "node:fs/promises";
 import path from "node:path";
 
 import { loadConfig } from "../../packages/domain/src/index.ts";
@@ -79,51 +79,55 @@ async function extractMatched(
   // First extract raw, then measure, then apply the matching gain with
   // a true-peak-safe ceiling.
   const raw = `${outPath}.raw.flac`;
-  const extract = await runner.run({
-    executable: bins.ffmpegPath,
-    args: [
-      "-nostdin",
-      "-hide_banner",
-      "-y",
-      "-ss",
-      (Math.max(0, startMs) / 1000).toFixed(3),
-      "-t",
-      (durationMs / 1000).toFixed(3),
-      "-i",
-      source,
-      "-c",
-      "copy",
-      raw,
-    ],
-  });
-  if (extract.exitCode !== 0) {
-    throw new Error(`extract failed: ${extract.stderr.slice(-400)}`);
+  try {
+    const extract = await runner.run({
+      executable: bins.ffmpegPath,
+      args: [
+        "-nostdin",
+        "-hide_banner",
+        "-y",
+        "-ss",
+        (Math.max(0, startMs) / 1000).toFixed(3),
+        "-t",
+        (durationMs / 1000).toFixed(3),
+        "-i",
+        source,
+        "-c",
+        "copy",
+        raw,
+      ],
+    });
+    if (extract.exitCode !== 0) {
+      throw new Error(`extract failed: ${extract.stderr.slice(-400)}`);
+    }
+    const measured = await measureIntegrated(raw);
+    if (measured.integratedLufs == null) {
+      throw new Error("extracted clip has no integrated measurement");
+    }
+    const gainDb = Number((MATCH_TARGET_LUFS - measured.integratedLufs).toFixed(2));
+    const match = await runner.run({
+      executable: bins.ffmpegPath,
+      args: [
+        "-nostdin",
+        "-hide_banner",
+        "-y",
+        "-i",
+        raw,
+        "-af",
+        `volume=${gainDb}dB,alimiter=limit=0.891:level=false`,
+        "-c:a",
+        "flac",
+        outPath,
+      ],
+    });
+    if (match.exitCode !== 0) {
+      throw new Error(`match failed: ${match.stderr.slice(-400)}`);
+    }
+    const final = await measureIntegrated(outPath);
+    return { matchedLufs: final.integratedLufs, gainAppliedDb: gainDb };
+  } finally {
+    await unlink(raw).catch(() => undefined);
   }
-  const measured = await measureIntegrated(raw);
-  if (measured.integratedLufs == null) {
-    throw new Error("extracted clip has no integrated measurement");
-  }
-  const gainDb = Number((MATCH_TARGET_LUFS - measured.integratedLufs).toFixed(2));
-  const match = await runner.run({
-    executable: bins.ffmpegPath,
-    args: [
-      "-nostdin",
-      "-hide_banner",
-      "-y",
-      "-i",
-      raw,
-      "-af",
-      `volume=${gainDb}dB,alimiter=limit=0.891:level=false`,
-      "-c:a",
-      "flac",
-      outPath,
-    ],
-  });
-  if (match.exitCode !== 0) {
-    throw new Error(`match failed: ${match.stderr.slice(-400)}`);
-  }
-  const final = await measureIntegrated(outPath);
-  return { matchedLufs: final.integratedLufs, gainAppliedDb: gainDb };
 }
 
 type KitEntry = {
@@ -165,6 +169,7 @@ async function main() {
             "a2731397-dacb-45cf-bb89-bd7df7518f4d", // reported failure
             "8ba2e6b9-e67c-4d05-9b12-75a2ff1f4172", // manual adjustment
           ];
+    let clipSeq = 0;
     for (const renderId of renderIds) {
       const job = runtime.renderJobs.findById(renderId);
       if (!job?.outputRootRelativePath) {
@@ -185,9 +190,8 @@ async function main() {
         const overlapStart = join.overlapAtMs!;
         const startMs = Math.max(0, overlapStart - PRE_MS);
         const durationMs = PRE_MS + POST_MS;
-        const base = `r${renderId.slice(0, 8)}-j${join.order}-${(join.levelStepLu ?? 0)
-          .toFixed(1)
-          .replace("-", "m")}LU`;
+        clipSeq += 1;
+        const base = `clip-${String(clipSeq).padStart(2, "0")}`;
         const outPath = path.join(kitDir, `${base}.flac`);
         try {
           const matched = await extractMatched(masterPath, startMs, durationMs, outPath);
@@ -212,13 +216,15 @@ async function main() {
               },
             ],
             questionForOwner:
-              Math.abs(join.levelStepLu ?? 0) > 2
-                ? "Listen from ~45s in: does the handover into the next track feel like an acceptable volume continuation, or an unwanted jump/drop? (This one measured outside the budget.)"
-                : "Listen from ~45s in: does this handover feel like a natural volume continuation? (This one measured within budget.)",
+              "Listen from ~45s in through the following body: does the handover feel like a natural volume continuation, or an unwanted jump/drop?",
           });
-          console.log(`  ${base}: matched to ${matched.matchedLufs} LUFS (gain ${matched.gainAppliedDb} dB)`);
+          console.log(
+            `  ${base}: matched to ${matched.matchedLufs} LUFS (gain ${matched.gainAppliedDb} dB)`,
+          );
         } catch (error) {
-          console.log(`  ${base}: skipped (${error instanceof Error ? error.message : error})`);
+          console.log(
+            `  ${base}: skipped (${error instanceof Error ? error.message : String(error)})`,
+          );
         }
       }
     }

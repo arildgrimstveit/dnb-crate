@@ -44,7 +44,10 @@ try {
       console.log(`repairs: ${JSON.stringify(current.loudnessRepairs ?? [], null, 2)}`);
       console.log(
         `issues: ${JSON.stringify(
-          current.issues.map((issue) => `${issue.severity[0].toUpperCase()} ${issue.code}: ${issue.message.slice(0, 160)}`),
+          current.issues.map(
+            (issue) =>
+              `${(issue.severity[0] ?? "?").toUpperCase()} ${issue.code}: ${issue.message.slice(0, 160)}`,
+          ),
           null,
           2,
         )}`,
@@ -66,12 +69,15 @@ try {
           console.log(`worst |step|: ${worst.toFixed(2)} LU over ${check.joins.length} joins`);
           const predicted = check.joins.filter((join) => join.predictedEndpointStepLu != null);
           console.log(
-            `predicted-vs-measured deltas: ${predicted
-              .map((join) => `${join.order}:${join.predictedMinusMeasuredLu}`)
-              .join(" ") || "(none frozen)"}`,
+            `predicted-vs-measured deltas: ${
+              predicted.map((join) => `${join.order}:${join.predictedMinusMeasuredLu}`).join(" ") ||
+              "(none frozen)"
+            }`,
           );
         } catch (error) {
-          console.log(`final check unavailable: ${error instanceof Error ? error.message : error}`);
+          console.log(
+            `final check unavailable: ${error instanceof Error ? error.message : String(error)}`,
+          );
         }
       }
       break;
