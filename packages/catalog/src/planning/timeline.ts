@@ -63,6 +63,8 @@ import {
   type PhraseWindow,
 } from "./windows.ts";
 import { buildResolvedJoinLoudness, type ProfileSeries } from "./loudness-profile.ts";
+import { stampPredictedResiduals } from "./predicted-residual.ts";
+import { selectBestJoinCandidate, type JoinCandidateMemo } from "./join-candidates.ts";
 import type { ResolvedJoinContext } from "@dnb-crate/domain";
 
 export type TimelineAnalysis = {
@@ -297,6 +299,10 @@ export function chooseTransition(
     outgoingSourceStartMs?: number;
     outgoingHeadEndMs?: number;
     maxBars?: PhraseBarCount | null;
+    loudnessSeries?: (trackId: string) => ProfileSeries | null;
+    seed?: number | null;
+    excludeCandidateKeys?: ReadonlySet<string>;
+    joinCandidateMemo?: JoinCandidateMemo;
   } = {},
 ): ChosenTransition {
   const outCanon = options.outgoingEffectiveBpm ?? tempoBpm(outgoing);
@@ -363,18 +369,24 @@ export function chooseTransition(
     return recalled.chosen;
   }
   const forcedBars = recalled?.barCount;
-  const window =
-    options.window ??
-    planPhraseWindow(outgoing, incoming, {
-      dropAnchored: options.dropAnchored,
-      targetBpm: target,
-      outgoingRate,
-      incomingRate,
-      outgoingSourceStartMs: options.outgoingSourceStartMs,
-      outgoingHeadEndMs: options.outgoingHeadEndMs,
-      ...(forcedBars ? { maxBars: forcedBars } : {}),
-      ...(!forcedBars && options.maxBars ? { maxBars: options.maxBars } : {}),
-    });
+  const candidateSearch =
+    options.window == null
+      ? selectBestJoinCandidate(outgoing, incoming, {
+          dropAnchored: options.dropAnchored,
+          targetBpm: target,
+          outgoingRate,
+          incomingRate,
+          maxBars: forcedBars ?? options.maxBars ?? undefined,
+          outgoingSourceStartMs: options.outgoingSourceStartMs,
+          outgoingHeadEndMs: options.outgoingHeadEndMs,
+          outgoingSeries: options.loudnessSeries?.(outgoing.id) ?? null,
+          incomingSeries: options.loudnessSeries?.(incoming.id) ?? null,
+          seed: options.seed,
+          excludeKeys: options.excludeCandidateKeys,
+          memo: options.joinCandidateMemo,
+        })
+      : null;
+  const window = options.window ?? candidateSearch!.window;
   const leftConfidence = outgoing.analysis?.keyConfidence ?? (outgoing.camelotKey ? 1 : 0);
   const rightConfidence = incoming.analysis?.keyConfidence ?? (incoming.camelotKey ? 1 : 0);
   const keyClash = isConfidentKeyClash({
@@ -384,18 +396,7 @@ export function chooseTransition(
     rightConfidence,
     plannedBars: window.barCount,
   });
-  const resolvedBase =
-    forcedBars && window.barCount !== forcedBars && !options.window
-      ? planPhraseWindow(outgoing, incoming, {
-          dropAnchored: options.dropAnchored,
-          targetBpm: target,
-          outgoingRate,
-          incomingRate,
-          maxBars: forcedBars,
-          outgoingSourceStartMs: options.outgoingSourceStartMs,
-          outgoingHeadEndMs: options.outgoingHeadEndMs,
-        })
-      : window;
+  const resolvedBase = window;
   // Groove-triggered bass_swap: when the outgoing and incoming kick patterns
   // are incompatible, blending mid/high frequencies creates a galloping
   // effect (the two drum lines fight each other). Bass_swap keeps the drums
@@ -652,6 +653,21 @@ export function chooseTransition(
                 : {}),
             }
           : {}),
+        ...(candidateSearch
+          ? {
+              candidateEvaluated: candidateSearch.diagnostics.evaluated,
+              candidateBaked: candidateSearch.diagnostics.baked,
+              ...(candidateSearch.diagnostics.chosenKey != null
+                ? { candidateChosenKey: candidateSearch.diagnostics.chosenKey }
+                : {}),
+              ...(candidateSearch.diagnostics.combinedOverlapExcursionLu != null
+                ? {
+                    combinedOverlapExcursionLu:
+                      candidateSearch.diagnostics.combinedOverlapExcursionLu,
+                  }
+                : {}),
+            }
+          : {}),
         ...(recalled?.fallback ? { approvalFallbackReason: recalled.reason } : {}),
       },
     },
@@ -778,6 +794,8 @@ export function buildEntries(
      * missing series leaves the contract's loudness block absent —
      * unknown stays unknown. */
     loudnessSeries?: (trackId: string) => ProfileSeries | null;
+    seed?: number | null;
+    joinCandidateMemo?: JoinCandidateMemo;
   } = {},
 ): SetPlanEntry[] {
   // Q04 (owner decision, 18 Oct): the section-aware body value is the gain
@@ -862,7 +880,7 @@ export function buildEntries(
           track.analysis?.mixInMs ??
           track.analysis?.audioStartMs ??
           0);
-    const result = chooseTransition(track, next, {
+    let result = chooseTransition(track, next, {
       outgoingSourceStartMs: plannedStart,
       outgoingHeadEndMs:
         plannedStart + (chosen[index - 1]?.transition.durationMs ?? 0) * (rates[index] ?? 1),
@@ -870,7 +888,83 @@ export function buildEntries(
       dropAnchored: options.dropAnchored,
       chainTargetBpm: options.targetBpm,
       recall: options.recall,
+      loudnessSeries: options.loudnessSeries,
+      seed: options.seed,
+      joinCandidateMemo: options.joinCandidateMemo,
     });
+    // W2.4 neighborhood revalidation: if join `index - 1` (A -> B) placed B
+    // so late that B -> C cannot fit a native body between the two overlaps,
+    // retry A -> B with its next feasible candidate (up to 3 retries) so the
+    // neighborhood stays feasible instead of failing downstream.
+    const prevChosen = index > 0 ? chosen[index - 1] : null;
+    const prevPrior = index > 0 ? existing?.get(tracks[index - 1]!.id) : null;
+    const bodyInsufficient = (
+      bStartMs: number,
+      prevOverlapMs: number,
+      nextChoice: ChosenTransition,
+    ): boolean => {
+      const bRate = rates[index] ?? 1;
+      const bAudioEnd = track.analysis?.audioEndMs ?? track.durationMs;
+      const prevSrc = outputToSourceMs(prevOverlapMs, bRate);
+      const nextSrc = outputToSourceMs(nextChoice.transition.durationMs, bRate);
+      const bEnd = nextChoice.window
+        ? Math.min(Math.round(nextChoice.window.mixOutMs + nextSrc), bAudioEnd)
+        : bAudioEnd;
+      return bEnd - bStartMs <= prevSrc + nextSrc;
+    };
+    if (
+      index > 0 &&
+      prevChosen &&
+      !prevPrior?.transitionToNext &&
+      !(prior && "sourceStartMs" in prior && prior.sourceStartMs != null) &&
+      bodyInsufficient(plannedStart, prevChosen.transition.durationMs, result)
+    ) {
+      const excluded = new Set<string>();
+      const prevKey = prevChosen.transition.parameters.candidateChosenKey;
+      if (typeof prevKey === "string") excluded.add(prevKey);
+      for (let retry = 0; retry < 3 && excluded.size > 0; retry += 1) {
+        const prevTrack = tracks[index - 1]!;
+        const prevStart =
+          pairWindows[index - 2]?.mixInMs ??
+          prevTrack.analysis?.manualMixInMs ??
+          prevTrack.analysis?.mixInMs ??
+          prevTrack.analysis?.audioStartMs ??
+          0;
+        const altPrev = chooseTransition(prevTrack, track, {
+          outgoingSourceStartMs: prevStart,
+          outgoingHeadEndMs:
+            prevStart + (chosen[index - 2]?.transition.durationMs ?? 0) * (rates[index - 1] ?? 1),
+          dropAnchored: options.dropAnchored,
+          chainTargetBpm: options.targetBpm,
+          recall: options.recall,
+          loudnessSeries: options.loudnessSeries,
+          seed: options.seed,
+          excludeCandidateKeys: excluded,
+          joinCandidateMemo: options.joinCandidateMemo,
+        });
+        const altKey = altPrev.transition.parameters.candidateChosenKey;
+        if (typeof altKey !== "string" || excluded.has(altKey)) break;
+        const altBStart = altPrev.window?.mixInMs ?? plannedStart;
+        const altNext = chooseTransition(track, next, {
+          outgoingSourceStartMs: altBStart,
+          outgoingHeadEndMs: altBStart + altPrev.transition.durationMs * (rates[index] ?? 1),
+          outgoingEffectiveBpm: outgoingEffective,
+          dropAnchored: options.dropAnchored,
+          chainTargetBpm: options.targetBpm,
+          recall: options.recall,
+          loudnessSeries: options.loudnessSeries,
+          seed: options.seed,
+          joinCandidateMemo: options.joinCandidateMemo,
+        });
+        if (!bodyInsufficient(altBStart, altPrev.transition.durationMs, altNext)) {
+          chosen[index - 1] = altPrev;
+          if (altPrev.window) pairWindows[index - 1] = altPrev.window;
+          result = altNext;
+          break;
+        }
+        excluded.add(altKey);
+      }
+    }
     const alignedWindow =
       result.window ??
       planPhraseWindow(track, next, {
@@ -1231,6 +1325,12 @@ export function buildEntries(
       };
     }
   }
+  // W2.1: predict stored-grid residual on placed coordinates using the same
+  // domain function render:check uses.
+  stampPredictedResiduals(
+    entries,
+    new Map(tracks.map((track) => [track.id, track.analysis?.beatTimesMs ?? []])),
+  );
   return entries;
 }
 

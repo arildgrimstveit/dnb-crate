@@ -103,7 +103,8 @@ export function draftSetPlan(
   const timingPlan = { rateRegionsVersion: 2 } as const;
   const varietyStrength = input.variety?.strength ?? 0.7;
   const historyIds = new Set(options.varietyHistory?.trackIds ?? []);
-  const recordingOf = (id: string) => catalog.find((track) => track.id === id)?.recordingKey ?? id;
+  const catalogById = new Map(catalog.map((track) => [track.id, track]));
+  const recordingOf = (id: string) => catalogById.get(id)?.recordingKey ?? id;
   const historyRecordings = new Set([...historyIds].map(recordingOf));
   const historyPairs = new Set(
     (options.varietyHistory?.pairs ?? []).map((pair) =>
@@ -131,11 +132,14 @@ export function draftSetPlan(
     reuseForPair: (outgoingTrackId, incomingTrackId) =>
       compiled.reuseForPair(outgoingTrackId, incomingTrackId),
   };
+  const joinCandidateMemo = new Map();
   const { rebuildEntries, rebuildEntriesOrNull } = makeEntryRebuilder(analyses, {
     dropAnchored: input.dropAnchored,
     targetBpm: input.targetBpm,
     recall: recipeLookup,
     loudnessSeries: options.loudnessSeries,
+    seed,
+    joinCandidateMemo,
   });
   const selectionQualityFailure = makeSelectionQualityCheck({
     qualityPolicy,
@@ -144,6 +148,8 @@ export function draftSetPlan(
     analyses,
     spacing,
     rebuildEntriesOrNull,
+    loudnessSeries: options.loudnessSeries,
+    targetBpm: input.targetBpm,
   });
   const selectionQualityOk = (tracks: Track[]) => selectionQualityFailure(tracks) === null;
   const joinAllowed = (source: Track | null, candidate: Track): boolean => {

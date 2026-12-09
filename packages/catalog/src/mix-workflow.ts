@@ -742,6 +742,12 @@ export class MixWorkflowCoordinator {
               lastReason = `window alternative ${alternative} ms failed render readiness`;
               continue;
             }
+            try {
+              this.service.assertPlanReadyForRender(row.planId!);
+            } catch (error) {
+              lastReason = `window alternative ${alternative} ms failed plan quality: ${error instanceof Error ? error.message : String(error)}`;
+              continue;
+            }
             attempt.windowDurationMs = alternative;
             const updatedTransitionId =
               this.service.getSetPlan(row.planId!).entries[failingOrder]?.transitionToNext?.id ??

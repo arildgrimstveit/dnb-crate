@@ -1,15 +1,13 @@
 import {
-  planAlignmentOffsetMs,
-  wrapDelta,
-  type DownbeatAlignment,
-} from "@dnb-crate/audio-renderer";
-import {
-  outputToSourceMs,
   MIN_PLAYABLE_DURATION_MS,
+  outputToSourceMs,
+  planAlignmentOffsetMs,
   sectionAtMs,
   snapToNearestBeat,
   sourceToOutputMs,
+  wrapDelta,
   type CuePoint,
+  type DownbeatAlignment,
   type PhraseBarCount,
   type PhraseShape,
   type TrackSection,
@@ -77,7 +75,7 @@ export type PhraseWindow = {
 
 const PHRASE = 8;
 const QUIET = 0.5;
-const KIT_ON = 0.5;
+export const KIT_ON = 0.5;
 /**
  * 2026-10 listening sessions: an incoming window that opens over a head this
  * quiet (near-silent intros measured 0.004–0.076) reads as "completely quiet
@@ -192,14 +190,18 @@ function firstDownbeatAfter(downbeats: number[], audioStartMs: number): number |
   return hit ?? downbeats[0] ?? null;
 }
 
-function avoidSourceZero(mixInMs: number, downbeats: number[], audioStartMs: number): number {
+export function avoidSourceZero(
+  mixInMs: number,
+  downbeats: number[],
+  audioStartMs: number,
+): number {
   if (mixInMs > audioStartMs + 1) {
     return mixInMs;
   }
   return firstDownbeatAfter(downbeats, audioStartMs) ?? Math.max(audioStartMs, mixInMs);
 }
 
-function sectionAtBar(
+export function sectionAtBar(
   sections: TrackSection[],
   bar: number,
   bpm: number | null | undefined,
@@ -210,7 +212,7 @@ function sectionAtBar(
   return sectionAtMs(sections, ms);
 }
 
-function introBuildAt(section: TrackSection | undefined): boolean {
+export function introBuildAt(section: TrackSection | undefined): boolean {
   return section == null || section.type === "intro" || section.type === "build";
 }
 
@@ -249,7 +251,7 @@ export function breakdownEntry(track: WindowTrack, mixInBar: number): boolean {
   return dense <= 4;
 }
 
-function pickOutgoingExit(
+export function pickOutgoingExit(
   outgoing: WindowTrack,
   barCount: PhraseBarCount,
   targetBpm: number | null,
@@ -514,7 +516,11 @@ export function bakeWindowAlignment(
   };
 }
 
-function incomingHeadRelEnergy(incoming: WindowTrack, mixInMs: number, bpm: number | null): number {
+export function incomingHeadRelEnergy(
+  incoming: WindowTrack,
+  mixInMs: number,
+  bpm: number | null,
+): number {
   const sections = incoming.analysis?.sections ?? [];
   const headMs = mixInMs + barMsFor(bpm) * PHRASE;
   const head = sectionAtMs(sections, mixInMs) ?? sectionAtMs(sections, (mixInMs + headMs) / 2);
@@ -522,7 +528,7 @@ function incomingHeadRelEnergy(incoming: WindowTrack, mixInMs: number, bpm: numb
 }
 
 /** Play through a late-only drop, then leave on the remaining tail. */
-function lateTailExit(
+export function lateTailExit(
   outgoing: WindowTrack,
   barCount: PhraseBarCount,
   targetBpm: number | null,
@@ -559,7 +565,7 @@ function lateTailExit(
 }
 
 /** End the overlap at a late active phrase boundary, before the quiet tail starts. */
-function activeExits(
+export function activeExits(
   outgoing: WindowTrack,
   bars: PhraseBarCount,
 ): ReturnType<typeof pickOutgoingExit>[] {
@@ -584,7 +590,7 @@ function activeExits(
     }));
 }
 
-function relativeWindowBars(track: WindowTrack, startBar: number, count: number) {
+export function relativeWindowBars(track: WindowTrack, startBar: number, count: number) {
   const analysis = track.analysis;
   const raw = analysis?.bars?.rms;
   const valid = raw?.filter((value) => Number.isFinite(value) && value >= 0).sort((a, b) => a - b);
@@ -621,7 +627,7 @@ function relativeWindowBars(track: WindowTrack, startBar: number, count: number)
  * overrode drop anchoring unconditionally. When the cue's head is dead and
  * the planner's fallback carries drums, the fallback wins.
  */
-function resolveManualMixIn(
+export function resolveManualMixIn(
   incoming: WindowTrack,
   manualIn: number | null | undefined,
   fallbackMixIn: number,

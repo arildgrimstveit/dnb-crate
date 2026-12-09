@@ -1,6 +1,7 @@
 import {
   DEFAULT_TRANSITION_OVERLAP_MS,
   MIN_PLAYABLE_DURATION_MS,
+  RENDER_CHECK_RESIDUAL_FAIL_MS,
   harmonicRelation,
   isConservativeHarmonic,
   resolveCanonicalKeyConfidence,
@@ -10,6 +11,8 @@ import {
 } from "@dnb-crate/domain";
 
 import { verifiesAppliedRecipe } from "./applied-recipe.ts";
+import { planSequenceGains } from "./gain-plan.ts";
+import { COMBINED_OVERLAP_EXCURSION_LU, type JoinCandidateMemo } from "./join-candidates.ts";
 import { buildEntries, playableMs, type TimelineAnalysis } from "./timeline.ts";
 import type { RecipeRecallLookup } from "./recall.ts";
 import type { CompiledPlanningConstraints } from "./constraints.ts";
@@ -101,6 +104,8 @@ export function makeEntryRebuilder(
     recall?: RecipeRecallLookup | null;
     /** L03: stored loudness series lookup for contract profile freezes. */
     loudnessSeries?: (trackId: string) => ProfileSeries | null;
+    seed?: number | null;
+    joinCandidateMemo?: JoinCandidateMemo;
   },
 ): EntryRebuilder {
   const rebuildEntries = (tracks: Track[]) =>
@@ -118,6 +123,8 @@ export function makeEntryRebuilder(
         targetBpm: options.targetBpm,
         recall: options.recall,
         loudnessSeries: options.loudnessSeries,
+        seed: options.seed,
+        joinCandidateMemo: options.joinCandidateMemo,
       },
     );
   const rebuildEntriesOrNull = (tracks: Track[]): SetPlanEntry[] | null => {
@@ -146,8 +153,19 @@ export function makeSelectionQualityCheck(input: {
   analyses: Map<string, TimelineAnalysis>;
   spacing: number;
   rebuildEntriesOrNull: (tracks: Track[]) => SetPlanEntry[] | null;
+  loudnessSeries?: (trackId: string) => ProfileSeries | null;
+  targetBpm?: number | null;
 }): (tracks: Track[]) => string | null {
-  const { qualityPolicy, compiled, recipeLookup, analyses, spacing, rebuildEntriesOrNull } = input;
+  const {
+    qualityPolicy,
+    compiled,
+    recipeLookup,
+    analyses,
+    spacing,
+    rebuildEntriesOrNull,
+    loudnessSeries,
+    targetBpm,
+  } = input;
   return (tracks: Track[]): string | null => {
     if (qualityPolicy === "off" || tracks.length < 2) {
       return null;
@@ -198,6 +216,25 @@ export function makeSelectionQualityCheck(input: {
       if (transition?.type === "crossfade") {
         return "CROSSFADE";
       }
+      // W2.1: reject aligned joins whose placed stored-grid residual already
+      // exceeds the render-check gate (>40 ms) before committing the track.
+      if (
+        (transition?.type === "phrase_mix" || transition?.type === "bass_swap") &&
+        typeof transition.parameters.predictedResidualMs === "number" &&
+        Math.abs(transition.parameters.predictedResidualMs) > RENDER_CHECK_RESIDUAL_FAIL_MS
+      ) {
+        return "PREDICTED_RESIDUAL";
+      }
+      // W2.3: reject joins that still carry a predicted combined overlap
+      // excursion (> 3 LU hole/swell) even after candidate search tried all
+      // 32/16/8-bar exits/entries.
+      if (
+        (transition?.type === "phrase_mix" || transition?.type === "bass_swap") &&
+        typeof transition.parameters.combinedOverlapExcursionLu === "number" &&
+        Math.abs(transition.parameters.combinedOverlapExcursionLu) > COMBINED_OVERLAP_EXCURSION_LU
+      ) {
+        return "OVERLAP_EXCURSION";
+      }
       // Energy-death signature (2026-10 listening sessions): a chain whose
       // fade rides a dying outgoing tail while the drums never co-carry is
       // rejected before the track is ever selected.
@@ -217,6 +254,60 @@ export function makeSelectionQualityCheck(input: {
       }
       if (!isConservativeHarmonic(harmonicRelation(outgoing.camelotKey, incoming.camelotKey))) {
         return "HARMONY";
+      }
+    }
+    // W2.3 + L04: verify the connected loudness chain is satisfiable within
+    // [-6, +3] dB and true-peak ceilings before committing a track so the
+    // planner never ships an unsatisfiable -6.7 LU handover.
+    if (loudnessSeries != null && entries.length >= 2) {
+      const seriesByTrackId = new Map<string, ProfileSeries>();
+      let hasAnySeries = false;
+      for (const entry of entries) {
+        if (!seriesByTrackId.has(entry.trackId)) {
+          const series = loudnessSeries(entry.trackId) ?? null;
+          seriesByTrackId.set(entry.trackId, series);
+          if (series != null) hasAnySeries = true;
+        }
+      }
+      if (hasAnySeries) {
+        const barMs = targetBpm != null && targetBpm > 0 ? (4 * 60_000) / targetBpm : null;
+        const solved = planSequenceGains({
+          entries: entries.map((entry) => {
+            const a = analyses.get(entry.trackId);
+            return {
+              entryId: entry.id,
+              trackId: entry.trackId,
+              gainDb: entry.gainDb,
+              gainSource: entry.gainSource,
+              truePeakDb: a?.truePeakDb ?? null,
+              anchorLufs: a?.bodyShortTermLufs ?? a?.integratedLufs ?? null,
+            };
+          }),
+          joins: entries.slice(0, -1).map((outgoing, idx) => {
+            const incoming = entries[idx + 1]!;
+            return {
+              outgoing: {
+                trackId: outgoing.trackId,
+                sourceStartMs: outgoing.sourceStartMs,
+                sourceEndMs: outgoing.sourceEndMs,
+                playbackRate: outgoing.playbackRate,
+              },
+              incoming: {
+                trackId: incoming.trackId,
+                sourceStartMs: incoming.sourceStartMs,
+                sourceEndMs: incoming.sourceEndMs,
+                playbackRate: incoming.playbackRate,
+              },
+              overlapMs: outgoing.transitionToNext?.durationMs ?? 0,
+              incomingNextOverlapMs: incoming.transitionToNext?.durationMs ?? 0,
+              barMs,
+            };
+          }),
+          seriesByTrackId,
+        });
+        if (solved.status === "unsatisfiable") {
+          return "LOUDNESS_CHAIN_INFEASIBLE";
+        }
       }
     }
     return null;
