@@ -44,7 +44,10 @@ import { mkdir, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 
-import { solveSequenceGains } from "../../packages/domain/src/index.ts";
+import {
+  LOUDNESS_MEASUREMENT_POLICY_ID,
+  solveSequenceGains,
+} from "../../packages/domain/src/index.ts";
 import { createCatalogRuntime } from "../../packages/catalog/src/index.ts";
 import { buildIsolatedConfig } from "./lib/isolated-config.mts";
 
@@ -161,10 +164,11 @@ const RENDER_CASES: RenderCaseSpec[] = [
   },
   {
     id: "review-band",
-    description: "the last version's residual -2.5 LU drop blocks verification as review",
+    description:
+      "a -3.5 LU drop lands in the 3-4 LU review band and blocks verification (output-curve-v2)",
     expected: "review",
     outgoing: { title: "review-out", sections: [{ fromBar: 0, amp: amp(0) }] },
-    incoming: { title: "review-in", sections: [{ fromBar: 0, amp: amp(-2.5) }] },
+    incoming: { title: "review-in", sections: [{ fromBar: 0, amp: amp(-3.5) }] },
     outgoingGainDb: 0,
     incomingGainDb: 0,
   },
@@ -641,7 +645,7 @@ async function main(): Promise<void> {
 
   const summary = {
     generatedAt: new Date().toISOString(),
-    policy: "output-curve-v1",
+    policy: LOUDNESS_MEASUREMENT_POLICY_ID,
     ffmpeg: "real",
     total: outcomes.length,
     truePositives: outcomes.filter((o) => o.classification === "TRUE-POSITIVE").length,

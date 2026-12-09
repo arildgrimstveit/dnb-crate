@@ -2307,8 +2307,8 @@ describe("L00 loudness-continuity delivery guard (19 October incident)", () => {
     expect(checked.measurementPolicy).toBe(LOUDNESS_MEASUREMENT_POLICY_ID);
     expect(checked.levelCheck.policy).toBe(LOUDNESS_MEASUREMENT_POLICY_ID);
     expect(checked.measurementPolicy).not.toBe(RENDERER_VERSION);
-    expect(checked.levelCheck.verifyBudgetLu).toBe(2);
-    expect(checked.levelCheck.severeLu).toBe(3);
+    expect(checked.levelCheck.verifyBudgetLu).toBe(3);
+    expect(checked.levelCheck.severeLu).toBe(4);
     // L05 detail: the anchors the verdict came from.
     expect(join.levelCheckDetail?.preAnchor.medianLufs).toBeCloseTo(-14.3, 1);
     expect(join.levelCheckDetail?.postAnchor.medianLufs).toBeCloseTo(-20.8, 1);
@@ -2329,13 +2329,13 @@ describe("L00 loudness-continuity delivery guard (19 October incident)", () => {
     expect(checked.levelCheck.blockedJoinOrders).toEqual([0]);
   });
 
-  it("sends a 2-3 LU measured step to review and still blocks verification", async () => {
+  it("sends a 3-4 LU measured step to review and still blocks verification", async () => {
     const { checked } = await renderIncident(
       { outgoingGainDb: 0, incomingGainDb: 0 },
-      { before: -14.3, after: -16.8 }, // -2.5 LU: the last version's residual drop
+      { before: -14.3, after: -17.8 }, // -3.5 LU: review band under output-curve-v2
     );
     const join = checked.joins[0]!;
-    expect(join.levelStepLu).toBe(-2.5);
+    expect(join.levelStepLu).toBe(-3.5);
     expect(join.levelStepStatus).toBe("review");
     expect(join.levelStepReason).toMatch(/verification budget/);
     expect(checked.ok).toBe(false);

@@ -1343,6 +1343,7 @@ export class RenderCoordinator {
         renderJobId,
         outputChecksum: outputBytesHash,
         policy: LOUDNESS_MEASUREMENT_POLICY_ID,
+        checkedAt: verificationCheckedAt,
         verdict: {
           measurementPolicy: LOUDNESS_MEASUREMENT_POLICY_ID,
           checkedAt: verificationCheckedAt,

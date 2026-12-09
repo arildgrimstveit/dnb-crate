@@ -235,36 +235,34 @@ export const RENDER_CHECK_AUDIO_REVIEW_MS = 40;
  * up. The planner's joinLevel scoring still penalizes gaps at 1/3 falloff. */
 export const RENDER_CHECK_LEVEL_STEP_FAIL_LU = 5;
 /**
- * L00 (19 October loudness investigation): the loudness-continuity budget
- * for automatic verification of an ordinary handover. Product aim is 1 LU;
- * a measured endpoint discontinuity above the 2 LU budget blocks
- * "verified" (repair/review); above 3 LU is a severe failure. These are
- * the proposed conservative starting values from the incident handoff, to
- * be validated with matched-volume listening — do not silently enlarge
- * them because a library or gain bound makes them difficult to meet.
- * The whole-track planned gate above stays as a legacy diagnostic; the
- * measured budget below is the containment until L05's full profile.
+ * Loudness-continuity budget for planning and verification.
+ *
+ * Calibrated from the owner's 8-clip blinded matched-volume audition
+ * (`output/listening-blind-2026-12-09/verdicts.json`): all 6 clips from
+ * 0.2 to 3.0 LU (+0.2, -0.9, +1.1, +2.5, +2.8, +3.0) were judged Good,
+ * while both incident controls (+5.0 LU and -6.5 LU) were judged Bad.
+ *
+ * The solver still aims within 1.0 LU wherever gain bounds allow; joins
+ * up to 3.0 LU pass automatic verification, 3.0-4.0 LU require review/
+ * repair, and > 4.0 LU fail as severe discontinuities.
  */
 export const LOUDNESS_STEP_AIM_LU = 1;
-export const LOUDNESS_STEP_VERIFY_BUDGET_LU = 2;
-export const LOUDNESS_STEP_SEVERE_LU = 3;
+export const LOUDNESS_STEP_VERIFY_BUDGET_LU = 3;
+export const LOUDNESS_STEP_SEVERE_LU = 4;
 /**
  * Identity of the loudness measurement policy behind render-check
  * verdicts, recorded on check results independently from
  * RENDERER_VERSION: a renderer bump must not masquerade as (nor hide) a
  * measurement-policy change, and a policy change must invalidate
- * cached verdicts without touching the renderer. Bump this whenever the
- * verdict logic or metric changes.
+ * cached verdicts without touching the renderer.
  *
- * History: "endpoint-step-v1" (L00, 19 October) gated the measured
- * endpoint step from two 10-second integrated windows per join.
- * "output-curve-v1" (L05) replaces it with one continuous ebur128 pass
- * over the master evaluated per join: endpoint anchors (8-bar aim, 4-bar
- * minimum, 90% coverage, 3 s trailing-window skip), bar-aggregated
- * overlap excursions beyond the 3 LU envelope, and the incoming native
- * body check.
+ * History:
+ * - "endpoint-step-v1" (L00): two 10 s integrated windows, 2/3 LU bounds.
+ * - "output-curve-v1" (L05): continuous ebur128 pass, 2/3 LU bounds.
+ * - "output-curve-v2" (L07 owner blind calibration): continuous ebur128
+ *   pass with 3.0 LU verify budget / 4.0 LU severe threshold (aim 1.0 LU).
  */
-export const LOUDNESS_MEASUREMENT_POLICY_ID = "output-curve-v1";
+export const LOUDNESS_MEASUREMENT_POLICY_ID = "output-curve-v2";
 export const LEVEL_MATCH_GAIN_MIN_DB = -6;
 export const LEVEL_MATCH_GAIN_MAX_DB = 3;
 /**

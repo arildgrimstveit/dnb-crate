@@ -298,6 +298,7 @@ describe("L04 sequence constraint solver", () => {
         { id: "c", bodyLufs: -16, truePeakDb: -1 },
       ],
       [{ ungainedDifferenceLu: -1 }, { ungainedDifferenceLu: -7 }],
+      { budgetLu: 2 },
     );
     expect(solved.status).toBe("solved");
     for (const join of solved.joins) {

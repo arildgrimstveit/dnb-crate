@@ -2,6 +2,8 @@ import {
   LEVEL_MATCH_GAIN_MAX_DB,
   LEVEL_MATCH_GAIN_MIN_DB,
   LEVEL_MATCH_GAIN_POLICY_VERSION,
+  LOUDNESS_STEP_AIM_LU,
+  LOUDNESS_STEP_VERIFY_BUDGET_LU,
 } from "./constants.ts";
 import type { TimeIndexedLoudness } from "./analysis-contracts.ts";
 
@@ -388,8 +390,8 @@ export function solveSequenceGains(
 ): SequenceGainSolution {
   const minGainDb = limits.minGainDb ?? LEVEL_MATCH_GAIN_MIN_DB;
   const maxGainDb = limits.maxGainDb ?? LEVEL_MATCH_GAIN_MAX_DB;
-  const budgetLu = limits.budgetLu ?? 2;
-  const aimLu = limits.aimLu ?? 1;
+  const budgetLu = limits.budgetLu ?? LOUDNESS_STEP_VERIFY_BUDGET_LU;
+  const aimLu = limits.aimLu ?? LOUDNESS_STEP_AIM_LU;
   // The margin TIGHTENS the working budget so the rounded (2-decimal)
   // output still meets the declared budget — rounding must never move a
   // safe solution over a bound.

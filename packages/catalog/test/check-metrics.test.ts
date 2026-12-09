@@ -113,16 +113,16 @@ describe("render:check v2 metrics", () => {
       expect(evaluateJoinLevelStepLu(4.5).reason).toMatch(/severe/);
     });
 
-    it("sends 2-3 LU steps to review, not pass and not severe", () => {
-      for (const step of [-2.5, 2.3, 2.7, -3, 3]) {
+    it("sends 3-4 LU steps to review, not pass and not severe (output-curve-v2)", () => {
+      for (const step of [-3.5, 3.2, 3.8, -4, 4]) {
         const verdict = evaluateJoinLevelStepLu(step);
         expect(verdict.status).toBe("review");
         expect(verdict.reason).toMatch(/verification budget/);
       }
     });
 
-    it("passes steps within the 2 LU budget, including the manual repair", () => {
-      for (const step of [0, -0.3, 0.7, -1, 1, -2, 2]) {
+    it("passes steps within the calibrated 3 LU budget, including the manual repair", () => {
+      for (const step of [0, -0.3, 0.7, -1, 1, -2.5, 2.5, -3, 3]) {
         expect(evaluateJoinLevelStepLu(step)).toEqual({ status: "pass", reason: null });
       }
     });
@@ -136,12 +136,12 @@ describe("render:check v2 metrics", () => {
       }
     });
 
-    it("keeps the exact budget boundaries sharp (2 pass, 3 review)", () => {
-      expect(evaluateJoinLevelStepLu(2).status).toBe("pass");
-      expect(evaluateJoinLevelStepLu(2.01).status).toBe("review");
-      expect(evaluateJoinLevelStepLu(3).status).toBe("review");
-      expect(evaluateJoinLevelStepLu(3.01).status).toBe("fail");
-      expect(evaluateJoinLevelStepLu(-3.01).status).toBe("fail");
+    it("keeps the exact budget boundaries sharp (3 pass, 4 review)", () => {
+      expect(evaluateJoinLevelStepLu(3).status).toBe("pass");
+      expect(evaluateJoinLevelStepLu(3.01).status).toBe("review");
+      expect(evaluateJoinLevelStepLu(4).status).toBe("review");
+      expect(evaluateJoinLevelStepLu(4.01).status).toBe("fail");
+      expect(evaluateJoinLevelStepLu(-4.01).status).toBe("fail");
     });
   });
 

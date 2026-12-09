@@ -150,6 +150,7 @@ export class RenderJobRepository {
     outputChecksum: string;
     policy: string;
     verdict: unknown;
+    checkedAt?: string;
   }): void {
     this.db
       .prepare(
@@ -166,7 +167,7 @@ export class RenderJobRepository {
         input.outputChecksum,
         input.policy,
         JSON.stringify(input.verdict),
-        nowIso(),
+        input.checkedAt ?? nowIso(),
       );
   }
 
