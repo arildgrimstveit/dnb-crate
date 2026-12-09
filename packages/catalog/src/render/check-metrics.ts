@@ -3,10 +3,15 @@ import {
   LOUDNESS_STEP_SEVERE_LU,
   LOUDNESS_STEP_VERIFY_BUDGET_LU,
   RENDER_DURATION_TOLERANCE_MS,
+  beatsInWindow,
   camelotDistance as camelotWheelDistance,
   finiteNumber,
+  storedGridFromEvidence,
+  storedGridResidualMs,
   type FrozenJoinEvidence,
 } from "@dnb-crate/domain";
+
+export { beatsInWindow, storedGridFromEvidence, storedGridResidualMs };
 
 export function paramNumber(
   parameters: Record<string, number | string | boolean | object> | undefined,
@@ -29,49 +34,6 @@ export function firstDropMs(
 ): number | null {
   const drop = sections?.find((section) => section.type === "drop");
   return drop ? drop.startMs : null;
-}
-
-/**
- * Stored-grid consistency only. This correlates **frozen beat timestamps**,
- * not independently measured audio. A zero residual is not proof that the
- * render is beatmatched.
- *
- * A one-beat period-add (~345 ms at 174) is still reported so the Peak v3.3
- * failure mode stays visible — unless onset-lock deliberately slipped whole
- * beats on drum evidence, in which case a near-period total is the designed
- * correction and only the cross-correlation residual judges it. Phrase/bar
- * wraps do not fall back to the raw nudge — that offset is the applied
- * correction, not leftover error.
- */
-export function storedGridResidualMs(
-  downbeatOffsetMs: number | null,
-  outgoingBeats: number[],
-  incomingBeats: number[],
-  outgoingOverlapStartMs: number,
-  incomingOverlapStartMs: number,
-  outgoingRate: number,
-  incomingRate: number,
-  periodMs: number | null,
-  onsetLockBeats: number | null = null,
-): number | null {
-  void downbeatOffsetMs;
-  void onsetLockBeats;
-  const wrapMs = periodMs && periodMs > 0 ? periodMs : 345;
-  // The beat-train correlation is the single authority: callers project the
-  // incoming grid from the renderer's placed start (including the alignment
-  // offset), so a correct render reads 0 regardless of the offset's value.
-  // The former whole-beat-offset shortcut reported a full-beat
-  // downbeatOffsetMs as a residual even though a whole-beat shift is
-  // phase-equivalent on the beat grid.
-  return residualFromBeatGrids(
-    outgoingBeats,
-    incomingBeats,
-    outgoingOverlapStartMs,
-    incomingOverlapStartMs,
-    outgoingRate,
-    incomingRate,
-    wrapMs,
-  );
 }
 
 /**
@@ -101,15 +63,6 @@ export function placedIncomingOverlapStartMs(
   // provenance, and so tests can pin that it is not applied here.
   void recordedDownbeatOffsetMs;
   return manifestIncomingStartMs;
-}
-
-export function beatsInWindow(
-  beats: number[],
-  startMs: number,
-  endMs: number,
-  padMs = 12_000,
-): number[] {
-  return beats.filter((time) => time >= startMs - padMs && time <= endMs + padMs);
 }
 
 export function evaluateDurationError(
@@ -184,108 +137,6 @@ export function freezeJoinEvidence(input: {
     recipeVersion: input.recipeVersion,
     intent: input.intent,
   };
-}
-
-export function storedGridFromEvidence(
-  evidence: FrozenJoinEvidence | undefined,
-  outgoingOverlapStartMs: number,
-  incomingOverlapStartMs: number,
-  outgoingRate: number,
-  incomingRate: number,
-  downbeatOffsetMs: number | null,
-  periodMs: number | null,
-  onsetLockBeats: number | null = null,
-): {
-  residualMs: number | null;
-  source: "frozen-manifest" | "missing";
-  kind: "stored-grid-consistency";
-} {
-  if (!evidence || evidence.outgoingBeatsMs.length < 4 || evidence.incomingBeatsMs.length < 4) {
-    return { residualMs: null, source: "missing", kind: "stored-grid-consistency" };
-  }
-  return {
-    residualMs: storedGridResidualMs(
-      downbeatOffsetMs,
-      evidence.outgoingBeatsMs,
-      evidence.incomingBeatsMs,
-      outgoingOverlapStartMs,
-      incomingOverlapStartMs,
-      outgoingRate,
-      incomingRate,
-      periodMs,
-      onsetLockBeats,
-    ),
-    source: "frozen-manifest",
-    kind: "stored-grid-consistency",
-  };
-}
-
-function residualFromBeatGrids(
-  outgoingBeats: number[],
-  incomingBeats: number[],
-  outgoingOverlapStartMs: number,
-  incomingOverlapStartMs: number,
-  outgoingRate: number,
-  incomingRate: number,
-  periodMs: number,
-): number | null {
-  if (outgoingBeats.length < 4 || incomingBeats.length < 4) {
-    return null;
-  }
-  const hop = 20;
-  const windowMs = Math.min(8000, Math.max(periodMs * 2, 4000));
-  const outEnv = onsetEnvelope(outgoingBeats, outgoingOverlapStartMs, outgoingRate, windowMs, hop);
-  const inEnv = onsetEnvelope(incomingBeats, incomingOverlapStartMs, incomingRate, windowMs, hop);
-  if (outEnv.every((value) => value === 0) || inEnv.every((value) => value === 0)) {
-    return null;
-  }
-  const halfBeatMs = 160;
-  const maxLag = Math.max(1, Math.round(Math.min(periodMs / 2, halfBeatMs) / hop));
-  let bestLag = 0;
-  let best = Number.NEGATIVE_INFINITY;
-  let zero = 0;
-  for (let lag = -maxLag; lag <= maxLag; lag += 1) {
-    let sum = 0;
-    for (let i = 0; i < outEnv.length; i += 1) {
-      const j = i + lag;
-      if (j < 0 || j >= inEnv.length) {
-        continue;
-      }
-      sum += outEnv[i]! * inEnv[j]!;
-    }
-    if (lag === 0) {
-      zero = sum;
-    }
-    if (sum > best) {
-      best = sum;
-      bestLag = lag;
-    }
-  }
-  if (bestLag === 0 || best < zero * 1.25) {
-    return 0;
-  }
-  return Math.round(bestLag * hop);
-}
-
-function onsetEnvelope(
-  beats: number[],
-  overlapStartMs: number,
-  rate: number,
-  windowMs: number,
-  hopMs: number,
-): number[] {
-  const bins = Math.max(1, Math.round(windowMs / hopMs));
-  const env = new Array<number>(bins).fill(0);
-  const safeRate = rate > 0 ? rate : 1;
-  for (const beat of beats) {
-    const outputMs = (beat - overlapStartMs) / safeRate;
-    if (outputMs < 0 || outputMs >= windowMs) {
-      continue;
-    }
-    const index = Math.min(bins - 1, Math.floor(outputMs / hopMs));
-    env[index] = (env[index] ?? 0) + 1;
-  }
-  return env;
 }
 
 export function plannedLevelStepLu(

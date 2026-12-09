@@ -380,6 +380,16 @@ export type {
   ValidationIssue,
 } from "./planning.ts";
 export {
+  applyAlignmentOffset,
+  downbeatAlignmentOffsetMs,
+  isAlignmentConfirm,
+  nearestTime,
+  planAlignmentOffsetMs,
+  wrapDelta,
+  type DownbeatAlignment,
+} from "./alignment.ts";
+export { beatsInWindow, storedGridFromEvidence, storedGridResidualMs } from "./residual.ts";
+export {
   JOIN_RESOLUTION_POLICY_VERSION,
   type JoinInputs,
   type JoinResolution,
