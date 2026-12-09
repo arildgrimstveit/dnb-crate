@@ -60,8 +60,11 @@ export type OutputJoinLevelGeometry = {
   barMs: number | null;
   /** Total output duration. */
   durationMs: number;
-  /** Output-time start of the NEXT join's overlap: the body window
-   * never crosses a neighboring join. Null when this is the last. */
+  /** Output-time end of the PREVIOUS join's overlap: the pre-anchor window
+   * never crosses the preceding join. Null/omitted for join 0. */
+  prevJoinOverlapEndMs?: number | null;
+  /** Output-time start of the NEXT join's overlap: the post-anchor and body
+   * windows never cross a neighboring join. Null when this is the last. */
   nextJoinOverlapStartMs: number | null;
 };
 
@@ -138,13 +141,20 @@ export function evaluateJoinOutputLoudness(
   const overlapEndMs = geometry.overlapStartMs + geometry.overlapMs;
   const reasons: string[] = [];
 
+  const prevBoundaryMs = Math.max(0, geometry.prevJoinOverlapEndMs ?? 0);
+  const nextBoundaryMs = Math.min(
+    geometry.durationMs,
+    geometry.nextJoinOverlapStartMs ?? Number.POSITIVE_INFINITY,
+  );
+  const preEndMs = Math.max(prevBoundaryMs, geometry.overlapStartMs);
   const preWindow = {
-    startMs: Math.max(0, geometry.overlapStartMs - aimMs),
-    endMs: Math.max(0, geometry.overlapStartMs),
+    startMs: Math.max(prevBoundaryMs, preEndMs - aimMs),
+    endMs: preEndMs,
   };
+  const postStartMs = Math.min(nextBoundaryMs, overlapEndMs + OUTPUT_TRAILING_WINDOW_MS);
   const postWindow = {
-    startMs: Math.min(geometry.durationMs, overlapEndMs + OUTPUT_TRAILING_WINDOW_MS),
-    endMs: Math.min(geometry.durationMs, overlapEndMs + OUTPUT_TRAILING_WINDOW_MS + aimMs),
+    startMs: postStartMs,
+    endMs: Math.min(nextBoundaryMs, postStartMs + aimMs),
   };
   const readAnchor = (
     window: { startMs: number; endMs: number },
@@ -157,16 +167,15 @@ export function evaluateJoinOutputLoudness(
       return { medianLufs: null, coverage: null, windowMs, sufficient: false };
     }
     const read = medianFrameValues(curve, window);
-    // L05 anchor rule: aim for 8 bars, require 4 — but a window bounded
-    // by the START/END of the mix (there is no more material to measure)
-    // is complete knowledge of what plays, not a truncated measurement.
-    // Such windows require at least one full bar; anything less is an
-    // honestly unmeasurable anchor.
-    const requiredMs = Math.min(minMs, availableMs);
+    // L05 anchor rule: aim for 8 bars, require 4 — a window bounded by
+    // the START/END of the mix or a neighboring join is complete knowledge
+    // of what plays, but MUST still span at least one full bar; anything
+    // shorter is an honestly unmeasurable anchor.
+    const requiredMs = Math.max(barMs, Math.min(minMs, availableMs));
     const sufficient = windowMs >= requiredMs && (read.coverage ?? 0) >= OUTPUT_ANCHOR_MIN_COVERAGE;
     if (read.medianLufs == null) {
       reasons.push(`${label} anchor unmeasured: no valid short-term frames in the window`);
-    } else if (windowMs < minMs) {
+    } else if (!sufficient && windowMs < requiredMs) {
       reasons.push(
         `${label} anchor shorter than the ${OUTPUT_ANCHOR_BARS_MIN}-bar aim (${Math.round(windowMs)} ms; the mix provides ${Math.round(availableMs)} ms of clean material)`,
       );
@@ -177,11 +186,8 @@ export function evaluateJoinOutputLoudness(
     }
     return { ...read, windowMs, sufficient };
   };
-  const preAvailableMs = Math.max(0, geometry.overlapStartMs);
-  const postAvailableMs = Math.max(
-    0,
-    geometry.durationMs - (overlapEndMs + OUTPUT_TRAILING_WINDOW_MS),
-  );
+  const preAvailableMs = Math.max(0, preEndMs - prevBoundaryMs);
+  const postAvailableMs = Math.max(0, nextBoundaryMs - postStartMs);
   const preAnchor = readAnchor(preWindow, "outgoing", preAvailableMs);
   const postAnchor = readAnchor(postWindow, "incoming", postAvailableMs);
 

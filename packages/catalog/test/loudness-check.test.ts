@@ -165,4 +165,53 @@ describe("L05 output loudness check", () => {
       (4 * 60_000) / 170,
     );
   });
+
+  it("requires at least one full bar for anchor sufficiency even when bounded by mix start/end", () => {
+    // 1000 ms before overlapStart (< 1 bar at 174 BPM = ~1379 ms) with 100%
+    // frame coverage: must NOT pass as sufficient.
+    const curve: OutputLoudnessCurve = {
+      hopMs: 100,
+      frames: Array.from({ length: 1200 }, (_, i) => ({
+        timeMs: i * 100,
+        shortTermLufs: -14.0,
+      })),
+      integratedLufs: -14.0,
+      truePeakDb: -1.0,
+    };
+    const check = evaluateJoinOutputLoudness(curve, {
+      ...geometry,
+      overlapStartMs: 1_000,
+    });
+    expect(check.preAnchor.coverage).toBe(1);
+    expect(check.preAnchor.sufficient).toBe(false);
+    expect(check.status).toBe("unmeasured");
+  });
+
+  it("never bleeds preAnchor into the previous join or postAnchor into the next join", () => {
+    // Previous join ended 5 bars before overlapStart; next join starts
+    // 5 bars after postWindow start. Neither anchor window may cross those
+    // neighboring overlap boundaries.
+    const prevEnd = OVERLAP_START_MS - 5 * BAR_MS;
+    const overlapEnd = OVERLAP_START_MS + OVERLAP_MS;
+    const nextStart = overlapEnd + 3_000 + 5 * BAR_MS;
+    const curve = curveFrom([
+      { fromMs: 0, lufs: -6.0 }, // previous join territory (loud)
+      { fromMs: prevEnd, lufs: -14.0 }, // clean outgoing solo
+      { fromMs: OVERLAP_START_MS, lufs: -14.0 },
+      { fromMs: overlapEnd + 3_000, lufs: -14.2 }, // clean incoming solo
+      { fromMs: nextStart, lufs: -6.0 }, // next join territory (loud)
+    ]);
+    const check = evaluateJoinOutputLoudness(curve, {
+      ...geometry,
+      prevJoinOverlapEndMs: prevEnd,
+      nextJoinOverlapStartMs: nextStart,
+    });
+    expect(check.preAnchor.windowMs).toBeLessThanOrEqual(5 * BAR_MS + 1);
+    expect(check.postAnchor.windowMs).toBeLessThanOrEqual(5 * BAR_MS + 1);
+    expect(check.preAnchor.medianLufs).toBeCloseTo(-14.0, 1);
+    expect(check.postAnchor.medianLufs).toBeCloseTo(-14.2, 1);
+    expect(check.endpointStepLu).toBeCloseTo(-0.2, 1);
+    expect(check.status).toBe("pass");
+    expect(check.reasons).toEqual([]);
+  });
 });

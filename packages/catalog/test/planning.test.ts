@@ -3,7 +3,7 @@ import { mkdir, rm } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { createCatalogRuntime, writeSineWav } from "../src/index.ts";
 import {
@@ -4845,5 +4845,179 @@ describe("L04 sequence solver in plan creation (19 October incident)", () => {
     const contract = parameters.resolvedJoin as { loudness?: unknown } | undefined;
     expect(contract).toBeDefined();
     expect(contract!.loudness).toBeUndefined();
+  });
+
+  it("preserves resolvedJoin and updates contract gain + predicted loudness when the sequence solver adjusts gains", () => {
+    // Track A has body median -10 LUFS (matching track B's -10 LUFS so
+    // buildEntries derives 0/0), EXCEPT A's outgoing solo tail jumps to
+    // -5 LUFS (5 LU hotter than B's incoming solo). The sequence solver
+    // MUST change gains after buildEntries — and must keep resolvedJoin
+    // stamped (so planner alignment stays pinned) with the NEW gain and
+    // NEW predictedEndpointStepLu, rather than stripping it.
+    const catalog = runtime();
+    const a = seedTrack(catalog, {
+      title: "Hot tail A",
+      artist: "A",
+      bpm: 174,
+      camelot: "11A",
+      energy: 6,
+    });
+    const b = seedTrack(catalog, {
+      title: "Steady B",
+      artist: "B",
+      bpm: 174,
+      camelot: "12A",
+      energy: 6,
+    });
+    stubDescriptors(catalog, a, { energy: 0.7 }, { bpm: 174, integratedLufs: -10 });
+    stubDescriptors(catalog, b, { energy: 0.7 }, { bpm: 174, integratedLufs: -10 });
+    const hopMs = 100;
+    const frames = 1_500; // 150 s
+    // First 80 s at -10 (so whole-series median is -10, matching B's -10
+    // so buildEntries derives 0/0), remaining 70 s (including outgoing solo)
+    // at -5 (5 LU hotter than B's incoming solo).
+    const hotTail = Array.from({ length: frames }, (_, idx) => (idx * hopMs >= 80_000 ? -5 : -10));
+    catalog.analyses.saveLoudness(a, {
+      hopMs,
+      sourceIdentity: "ebur128/peak=true@test",
+      shortTermLufs: hotTail,
+      momentaryLufs: hotTail.map(() => null),
+      coverage: 1,
+      medianShortTermLufs: -10,
+      p10ShortTermLufs: -10,
+      p90ShortTermLufs: -5,
+      integratedLufs: -10,
+      truePeakDb: -3,
+      contentHash: `${a}-hash`,
+      firstFrameMs: 0,
+      sourceDurationMs: frames * hopMs,
+      meterVersion: "test",
+      measuredAt: new Date(0).toISOString(),
+    });
+    storeConstantSeries(catalog, b, -10);
+    // Keep B's stored series long enough to match A.
+    const created = createPlan(catalog, {
+      name: "Solver preserves contract",
+      targetDurationMs: 240_000,
+      startTrackId: a,
+      endTrackId: b,
+      seed: 1,
+    });
+    const out = created.plan.entries[0]!;
+    const inc = created.plan.entries[1]!;
+    // Solver actually moved gains away from the naive 0/0.
+    expect(out.gainDb !== 0 || inc.gainDb !== 0).toBe(true);
+    const params = out.transitionToNext!.parameters as Record<string, unknown>;
+    const contract = params.resolvedJoin as
+      | {
+          gain: { gainDb: number; source: string };
+          loudness?: {
+            ungainedDifferenceLu: number | null;
+            predictedEndpointStepLu: number | null;
+            endpointVerdict: { status: string };
+          } | null;
+        }
+      | undefined;
+    expect(contract).toBeDefined();
+    expect(contract!.gain.gainDb).toBe(out.gainDb);
+    expect(contract!.loudness).toBeDefined();
+    expect(contract!.loudness!.endpointVerdict.status).toBe("pass");
+    expect(Math.abs(contract!.loudness!.predictedEndpointStepLu!)).toBeLessThanOrEqual(2);
+  });
+
+  it("solvePlanSequenceGains(apply: true) updates resolvedJoin gain and predicted loudness to match entry gains", () => {
+    const catalog = runtime();
+    const a = seedTrack(catalog, {
+      title: "Apply A",
+      artist: "A",
+      bpm: 174,
+      camelot: "11A",
+      energy: 6,
+    });
+    const b = seedTrack(catalog, {
+      title: "Apply B",
+      artist: "B",
+      bpm: 174,
+      camelot: "12A",
+      energy: 6,
+    });
+    stubDescriptors(catalog, a, { energy: 0.7 }, { bpm: 174, integratedLufs: -10 });
+    stubDescriptors(catalog, b, { energy: 0.7 }, { bpm: 174, integratedLufs: -10 });
+    // Create plan WITHOUT stored series first (so buildEntries stamps 0/0
+    // with no loudness block), then store series and call solvePlanSequenceGains.
+    const created = createPlan(catalog, {
+      name: "Post-backfill solve",
+      targetDurationMs: 240_000,
+      startTrackId: a,
+      endTrackId: b,
+      seed: 1,
+    });
+    storeConstantSeries(catalog, a, -8);
+    storeConstantSeries(catalog, b, -13);
+    const solved = catalog.service.solvePlanSequenceGains(created.plan.id, { apply: true });
+    expect(solved.status).toBe("solved");
+    expect(solved.applied).toBe(true);
+    const reloaded = catalog.service.getSetPlan(created.plan.id);
+    const out = reloaded.entries[0]!;
+    const params = out.transitionToNext!.parameters as Record<string, unknown>;
+    const contract = params.resolvedJoin as
+      | {
+          gain: { gainDb: number };
+          loudness?: {
+            predictedEndpointStepLu: number | null;
+            endpointVerdict: { status: string };
+          };
+        }
+      | undefined;
+    expect(contract).toBeDefined();
+    expect(contract!.gain.gainDb).toBe(out.gainDb);
+    expect(contract!.loudness).toBeDefined();
+    expect(contract!.loudness!.endpointVerdict.status).toBe("pass");
+    expect(Math.abs(contract!.loudness!.predictedEndpointStepLu!)).toBeLessThanOrEqual(2);
+  });
+
+  it("reads scalar loudness summary in toTimeline and ignores stale content_hash rows (P0.4)", () => {
+    const catalog = runtime();
+    const a = seedTrack(catalog, {
+      title: "Freshness A",
+      artist: "A",
+      bpm: 174,
+      camelot: "11A",
+      energy: 6,
+    });
+    stubDescriptors(catalog, a, { energy: 0.7 }, { bpm: 174, integratedLufs: -10 });
+    storeConstantSeries(catalog, a, -6);
+
+    const getLoudnessSpy = vi.spyOn(catalog.analyses, "getLoudness");
+    const track = catalog.repository.findById(a)!;
+    // Weak/absent DSP stage hash -> loudness summary is accepted without
+    // reading the full JSON frame arrays.
+    const fresh = catalog.service.toTimeline(track);
+    expect(fresh?.bodyShortTermLufs).toBe(-6);
+    expect(getLoudnessSpy).not.toHaveBeenCalled();
+
+    // Once DSP records a strong contentHash that disagrees with the stored
+    // loudness row's contentHash, toTimeline ignores the stale summary.
+    catalog.analyses.setStage(a, "dsp", {
+      state: "succeeded",
+      fingerprint: track.fileFingerprint,
+      identity: "3.13.0",
+      reason: null,
+      contentHash: "newer-file-sha256",
+    });
+    const stale = catalog.service.toTimeline(track);
+    expect(stale?.bodyShortTermLufs).toBeNull();
+
+    // Matching DSP contentHash restores acceptance.
+    catalog.analyses.setStage(a, "dsp", {
+      state: "succeeded",
+      fingerprint: track.fileFingerprint,
+      identity: "3.13.0",
+      reason: null,
+      contentHash: `${a}-hash`,
+    });
+    const matched = catalog.service.toTimeline(track);
+    expect(matched?.bodyShortTermLufs).toBe(-6);
+    expect(getLoudnessSpy).not.toHaveBeenCalled();
   });
 });

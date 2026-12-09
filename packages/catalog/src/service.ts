@@ -100,6 +100,7 @@ import {
 import {
   planSequenceGains,
   applySequenceGainsToEntries,
+  syncResolvedJoinContractsForGains,
   type GainPlanResult,
 } from "./planning/gain-plan.ts";
 import { LEVEL_MATCH_GAIN_POLICY_VERSION } from "@dnb-crate/domain";
@@ -469,21 +470,30 @@ export class CatalogService {
       return { ...result, applied: false };
     }
     const gainByEntryId = new Map(result.gains.map((gain) => [gain.entryId, gain.gainDb]));
+    const updatedEntries = entries.map((entry) => {
+      const gainDb = gainByEntryId.get(entry.id);
+      if (gainDb == null || gainDb === entry.gainDb || entry.gainSource === "pinned") {
+        return entry;
+      }
+      return {
+        ...entry,
+        gainDb,
+        gainSource: "derived" as const,
+        gainTrackId: entry.trackId,
+        gainPolicy: LEVEL_MATCH_GAIN_POLICY_VERSION,
+      };
+    });
+    const barMs =
+      stored.plan.targetBpm != null && stored.plan.targetBpm > 0
+        ? (4 * 60_000) / stored.plan.targetBpm
+        : null;
+    const syncedEntries = syncResolvedJoinContractsForGains(updatedEntries, {
+      seriesByTrackId: context.seriesByTrackId,
+      barMs,
+    });
     const updated: SetPlanV1 = {
       ...stored.plan,
-      entries: entries.map((entry) => {
-        const gainDb = gainByEntryId.get(entry.id);
-        if (gainDb == null || gainDb === entry.gainDb) {
-          return entry;
-        }
-        return {
-          ...entry,
-          gainDb,
-          gainSource: "derived" as const,
-          gainTrackId: entry.trackId,
-          gainPolicy: LEVEL_MATCH_GAIN_POLICY_VERSION,
-        };
-      }),
+      entries: syncedEntries,
       updatedAt: new Date().toISOString(),
     };
     this.setPlans.save(updated, stored.seed, stored.explanation);
@@ -1015,6 +1025,17 @@ export class CatalogService {
             entry[1] != null,
         ),
     );
+    // P0.4: cache full loudness series per planning run so repeated
+    // selection/timeline probes never re-parse the JSON frames from SQLite.
+    const seriesCache = new Map<string, ProfileSeries>();
+    const loudnessSeries = (trackId: string): ProfileSeries => {
+      if (seriesCache.has(trackId)) {
+        return seriesCache.get(trackId) ?? null;
+      }
+      const loaded = this.analyses.getLoudness(trackId);
+      seriesCache.set(trackId, loaded);
+      return loaded;
+    };
     const drafted = draftSetPlan(
       allTracks.filter((track) => !candidateTrackIds || candidateTrackIds.has(track.id)),
       {
@@ -1035,7 +1056,7 @@ export class CatalogService {
         varietyHistory,
         // L03: stamped contracts carry their predicted loudness
         // profiles whenever stored series evidence exists.
-        loudnessSeries: (trackId: string) => this.analyses.getLoudness(trackId),
+        loudnessSeries,
       },
     );
     const tracksById = new Map(allTracks.map((track) => [track.id, track]));
@@ -1111,11 +1132,16 @@ export class CatalogService {
     allowExcessiveTempo?: boolean;
     allowGridResidual?: boolean;
     allowOverlongDuration?: boolean;
+    deferListenPublish?: boolean;
   }) {
     this.assertPlanReadyForRender(input.setPlanId, {
       allowOverlongDuration: input.allowOverlongDuration,
     });
     return this.renders.startFullRender(input);
+  }
+
+  promoteVerifiedListen(renderJobId: string): Promise<string | null> {
+    return this.renders.promoteVerifiedListen(renderJobId);
   }
 
   assertPlanReadyForRender(
@@ -1447,11 +1473,16 @@ export class CatalogService {
     );
     if (timeline) {
       timeline.keyConfidence = resolveCanonicalKeyConfidence(track, evidence.key ?? row);
-      // Q04: the section-aware body loudness from the stored series, when
-      // present - join scoring and the gain outlier guard prefer it over
-      // whole-track integrated (null leaves integrated as the fallback).
-      const loudness = this.analyses.getLoudness(track.id);
-      if (loudness?.medianShortTermLufs != null) {
+      // Q04 + P0.4: read the scalar loudness summary (no full series JSON
+      // parse per track), and reject rows whose content_hash disagrees with
+      // the DSP stage's strong content hash so stale series fall back to
+      // integrated loudness until re-measured.
+      const loudness = this.analyses.getLoudnessSummary(track.id);
+      const dspStage = this.analyses.getStage(track.id, "dsp");
+      const hashFresh =
+        dspStage?.contentHash == null ||
+        (loudness?.contentHash != null && loudness.contentHash === dspStage.contentHash);
+      if (loudness?.medianShortTermLufs != null && hashFresh) {
         timeline.bodyShortTermLufs = loudness.medianShortTermLufs;
       }
     }

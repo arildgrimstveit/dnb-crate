@@ -519,6 +519,15 @@ export function applySetPlanUpdate(
     }
     return track;
   });
+  const seriesCache = new Map<string, ReturnType<PlanEditingService["loudnessSeriesFor"]>>();
+  const cachedSeries = (trackId: string) => {
+    if (seriesCache.has(trackId)) {
+      return seriesCache.get(trackId) ?? null;
+    }
+    const loaded = service.loudnessSeriesFor(trackId);
+    seriesCache.set(trackId, loaded);
+    return loaded;
+  };
   const rebuilt = service.applySequenceGainsToPlanEntries(
     buildEntries(
       orderedTracks.map((track) => ({ ...track, analysis: service.toTimeline(track) })),
@@ -527,7 +536,7 @@ export function applySetPlanUpdate(
       {
         targetBpm: stored.plan.targetBpm,
         recall: service.recipeLookupFor(stored.plan),
-        loudnessSeries: (trackId: string) => service.loudnessSeriesFor(trackId),
+        loudnessSeries: cachedSeries,
       },
     ),
     stored.plan.targetBpm,

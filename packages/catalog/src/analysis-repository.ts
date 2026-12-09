@@ -253,6 +253,42 @@ export class AnalysisRepository {
       );
   }
 
+  /** P0.4: scalar-only read of the loudness summary — avoids reading and
+   * JSON-parsing ~6,000 frame entries per track on every planning run just
+   * to read `medianShortTermLufs` and `contentHash`. */
+  getLoudnessSummary(trackId: string): {
+    medianShortTermLufs: number | null;
+    p10ShortTermLufs: number | null;
+    p90ShortTermLufs: number | null;
+    coverage: number;
+    contentHash: string | null;
+    sourceIdentity: string;
+    meterVersion: string | null;
+    measuredAt: string;
+  } | null {
+    const row = this.db
+      .prepare(
+        `SELECT coverage, median_short_term_lufs AS medianShortTermLufs,
+                p10_short_term_lufs AS p10ShortTermLufs, p90_short_term_lufs AS p90ShortTermLufs,
+                content_hash AS contentHash, source_identity AS sourceIdentity,
+                meter_version AS meterVersion, measured_at AS measuredAt
+         FROM track_loudness WHERE track_id = ?`,
+      )
+      .get(trackId) as
+      | {
+          coverage: number;
+          medianShortTermLufs: number | null;
+          p10ShortTermLufs: number | null;
+          p90ShortTermLufs: number | null;
+          contentHash: string | null;
+          sourceIdentity: string;
+          meterVersion: string | null;
+          measuredAt: string;
+        }
+      | undefined;
+    return row ?? null;
+  }
+
   getLoudness(trackId: string): (TimeIndexedLoudness & { contentHash: string | null }) | null {
     const row = this.db
       .prepare(

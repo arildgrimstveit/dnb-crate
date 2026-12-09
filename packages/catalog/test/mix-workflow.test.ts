@@ -1,4 +1,4 @@
-﻿import { mkdtemp, mkdir, rm, writeFile } from "node:fs/promises";
+﻿import { mkdtemp, mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -514,7 +514,11 @@ describe("durable mix workflows", () => {
 
     function checkResult(
       renderJobId: string,
-      options: { ok: boolean; joins: RenderCheckJoin[] },
+      options: {
+        ok: boolean;
+        joins?: RenderCheckJoin[];
+        interiorSilence?: Array<{ startMs: number; endMs: number; durationMs: number }>;
+      },
     ): RenderCheckResult {
       return {
         renderJobId,
@@ -523,8 +527,8 @@ describe("durable mix workflows", () => {
         plannedDurationMs: 180_000,
         durationErrorMs: 0,
         durationStatus: "pass",
-        interiorSilence: [],
-        joins: options.joins,
+        interiorSilence: options.interiorSilence ?? [],
+        joins: options.joins ?? [],
         failures: options.ok ? [] : ["join 0 severe loudness discontinuity"],
         warnings: [],
         measurementPolicy: LOUDNESS_MEASUREMENT_POLICY_ID,
@@ -553,7 +557,7 @@ describe("durable mix workflows", () => {
     }
 
     async function checkStageFixture(token: string, probeDurationSec?: number) {
-      const { runtime, library } = await fixture(false, probeDurationSec);
+      const { runtime, library, config } = await fixture(false, probeDurationSec);
       // Real sources and a hand-built renderable plan: repair
       // re-renders run through the REAL pipeline (fake probe reports
       // 15 s files, so windows stay within it — same shape as the
@@ -646,7 +650,7 @@ describe("durable mix workflows", () => {
         listenRootRelativePath: "renders/listen.flac",
       });
       vi.spyOn(runtime.workflows.preflight, "verifyOutput").mockResolvedValue(true);
-      return { runtime, row, plan };
+      return { runtime, config, row, plan };
     }
 
     it(
@@ -988,6 +992,137 @@ describe("durable mix workflows", () => {
       expect(done.renderJobIds).toHaveLength(1);
       expect(solve).not.toHaveBeenCalled();
       expect(done.result?.verified).toBe(true);
+    });
+
+    it("rolls back plan mutations when preview rejects remedies and never triggers repair on non-loudness failures", async () => {
+      // 1. Preview-rejected window remedy restores the original transition
+      //    duration on the saved plan (never leaves rejected edits behind).
+      const { runtime, row, plan } = await checkStageFixture("loud-rollback");
+      const originalDurationMs = plan.entries[0]!.transitionToNext!.durationMs;
+      vi.spyOn(runtime.service, "checkRender").mockImplementation((id) =>
+        Promise.resolve(checkResult(id, { ok: false, joins: [loudnessFailingJoin(0)] })),
+      );
+      vi.spyOn(runtime.service, "solvePlanSequenceGains").mockImplementation(
+        (_setPlanId: string, options?: { apply?: boolean }) =>
+          ({
+            status: "solved",
+            policyVersion: 1,
+            gains: plan.entries.map((entry) => ({
+              entryId: entry.id,
+              gainDb: entry.gainDb,
+              atBound: "none",
+            })),
+            joins: [],
+            profiles: [],
+            blocking: null,
+            unknownJoins: [],
+            applied: options?.apply === true,
+          }) satisfies GainPlanResult & { applied: boolean },
+      );
+      runtime.workflows.canRun = () => true;
+      runtime.workflows.kick();
+      await expect
+        .poll(() => runtime.workflows.get(row.id).status, { timeout: 60_000 })
+        .toBe("failed");
+      const restored = runtime.service.getSetPlan(row.planId!).entries[0]!.transitionToNext!;
+      expect(restored.durationMs).toBe(originalDurationMs);
+
+      // 2. When interior silence ALSO fails, loudness repair does not run.
+      const nonLoud = await checkStageFixture("loud-non-loudness");
+      vi.spyOn(nonLoud.runtime.service, "checkRender").mockImplementation((id) =>
+        Promise.resolve(
+          checkResult(id, {
+            ok: false,
+            interiorSilence: [{ startMs: 2_000, endMs: 4_000, durationMs: 2_000 }],
+            joins: [loudnessFailingJoin(0)],
+          }),
+        ),
+      );
+      const solveSpy = vi.spyOn(nonLoud.runtime.service, "solvePlanSequenceGains");
+      nonLoud.runtime.workflows.canRun = () => true;
+      nonLoud.runtime.workflows.kick();
+      await expect
+        .poll(() => nonLoud.runtime.workflows.get(nonLoud.row.id).status, { timeout: 30_000 })
+        .toBe("failed");
+      expect(solveSpy).not.toHaveBeenCalled();
+      expect(nonLoud.runtime.workflows.get(nonLoud.row.id).loudnessRepairs).toBeUndefined();
+    });
+
+    it("promotes deferred listen files only after checkRender verifies (L05)", async () => {
+      const { runtime, config, row, plan } = await checkStageFixture("loud-promote");
+      const outputRoot = config.outputRoot;
+      const rendersDir = path.join(outputRoot, "renders");
+      await mkdir(rendersDir, { recursive: true });
+      const friendlyAbs = path.join(rendersDir, "repair-fixture-mix.flac");
+      const stagedRel = `renders/${row.renderJobId}.listen.flac`;
+      const stagedAbs = path.join(outputRoot, stagedRel);
+      await writeFile(friendlyAbs, Buffer.from("PRIOR-VERIFIED-LISTEN"));
+      await writeFile(stagedAbs, Buffer.from("NEW-CANDIDATE-LISTEN"));
+      // Mark the job as deferred-listen with staged manifest path.
+      const storedJob = runtime.renderJobs.findById(row.renderJobId!)!;
+      runtime.db
+        .prepare(
+          `UPDATE render_jobs SET status = 'succeeded', params_json = ?, manifest_json = ? WHERE id = ?`,
+        )
+        .run(
+          JSON.stringify({ ...storedJob.params, deferListenPublish: true }),
+          JSON.stringify({
+            schemaVersion: 1,
+            rendererVersion: "6.14.2",
+            applicationVersion: "0.5.0",
+            renderJobId: row.renderJobId,
+            setPlanId: plan.id,
+            setPlanContentHash: "h",
+            kind: "full",
+            outputFormat: "flac",
+            outputSampleRateHz: 48_000,
+            outputChannels: 2,
+            outputDurationMs: 15_000,
+            outputChecksumSha256: "abc",
+            integratedLufs: -14,
+            truePeakDb: -1,
+            loudnessTargetLufs: -14,
+            truePeakCeilingDb: -1,
+            ffmpegVersion: "test",
+            ffprobeVersion: "test",
+            staticGainDb: 0,
+            limiterApplied: false,
+            stretchEngine: "none",
+            invocation: "",
+            tracks: [],
+            warnings: [],
+            listenRootRelativePath: stagedRel,
+            createdAt: new Date().toISOString(),
+          }),
+          row.renderJobId,
+        );
+      vi.spyOn(runtime.service, "getRenderStatus").mockReturnValue({
+        ...storedJob,
+        status: "succeeded",
+        outputRootRelativePath: "renders/master.flac",
+        listenRootRelativePath: stagedRel,
+      });
+      // First: failing check must NOT overwrite the prior verified listen file.
+      vi.spyOn(runtime.service, "checkRender").mockImplementationOnce((id) =>
+        Promise.resolve(
+          checkResult(id, {
+            ok: false,
+            interiorSilence: [{ startMs: 1_000, endMs: 2_500, durationMs: 1_500 }],
+          }),
+        ),
+      );
+      runtime.workflows.canRun = () => true;
+      runtime.workflows.kick();
+      await expect.poll(() => runtime.workflows.get(row.id).status).toBe("failed");
+      expect((await readFile(friendlyAbs)).toString()).toBe("PRIOR-VERIFIED-LISTEN");
+      expect(runtime.workflows.get(row.id).result?.listen).toBeNull();
+
+      // Second: once verified, promoteVerifiedListen atomically promotes staged -> friendly.
+      const promoted = await runtime.service.promoteVerifiedListen(row.renderJobId!);
+      expect(promoted).toMatch(/^renders\/.+\.flac$/);
+      expect(promoted).not.toContain(".listen.flac");
+      const promotedAbs = path.join(outputRoot, promoted!);
+      expect((await readFile(promotedAbs)).toString()).toBe("NEW-CANDIDATE-LISTEN");
     });
   });
 });

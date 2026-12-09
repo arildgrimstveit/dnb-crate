@@ -2,6 +2,8 @@ import {
   outputToSourceMs,
   windowShortTermLoudness,
   isValidShortTermLufs,
+  type ResolvedJoinLoudness,
+  type SetPlanEntry,
   type TimeIndexedLoudness,
 } from "@dnb-crate/domain";
 
@@ -83,7 +85,8 @@ export function joinLoudnessRegions(input: {
   const inBodyEndCapMs =
     input.incoming.sourceEndMs -
     outputToSourceMs(Math.max(0, input.incomingNextOverlapMs ?? 0), safeInRate);
-  const soloEndMs = Math.min(input.incoming.sourceEndMs, inOverlapEndMs + aimMs);
+  const soloStartMs = Math.min(inBodyEndCapMs, inOverlapEndMs);
+  const soloEndMs = Math.min(inBodyEndCapMs, soloStartMs + aimMs);
   const bodyStartMs = soloEndMs;
   const bodyEndMs = Math.max(bodyStartMs, inBodyEndCapMs);
   return {
@@ -100,7 +103,7 @@ export function joinLoudnessRegions(input: {
       endMs: Math.min(input.incoming.sourceEndMs, inOverlapEndMs),
     },
     incomingSolo: {
-      startMs: Math.min(input.incoming.sourceEndMs, inOverlapEndMs),
+      startMs: soloStartMs,
       endMs: soloEndMs,
     },
     incomingBody: {
@@ -327,6 +330,87 @@ export function buildJoinLoudnessProfile(input: {
       incomingContentHash: input.incomingSeries?.contentHash ?? null,
     },
     notes,
+  };
+}
+
+/**
+ * Shared L03 contract-block builder used by both timeline stamping and
+ * post-solver contract synchronization so every stamped `resolvedJoin`
+ * carries the exact same predicted-loudness structure. Returns null when
+ * neither side has stored solo-region evidence (unknown stays unknown).
+ */
+export function buildResolvedJoinLoudness(
+  outgoing: SetPlanEntry,
+  incoming: SetPlanEntry,
+  context: {
+    barMs: number | null;
+    outgoingSeries: ProfileSeries;
+    incomingSeries: ProfileSeries;
+  },
+): ResolvedJoinLoudness | null {
+  const transition = outgoing.transitionToNext;
+  if (!transition) {
+    return null;
+  }
+  const profile = buildJoinLoudnessProfile({
+    outgoingTrackId: outgoing.trackId,
+    incomingTrackId: incoming.trackId,
+    outgoing: {
+      sourceStartMs: outgoing.sourceStartMs,
+      sourceEndMs: outgoing.sourceEndMs,
+      playbackRate: outgoing.playbackRate,
+    },
+    incoming: {
+      sourceStartMs: incoming.sourceStartMs,
+      sourceEndMs: incoming.sourceEndMs,
+      playbackRate: incoming.playbackRate,
+    },
+    overlapMs: transition.durationMs,
+    incomingNextOverlapMs: incoming.transitionToNext?.durationMs ?? null,
+    barMs: context.barMs,
+    outgoingGainDb: outgoing.gainDb,
+    incomingGainDb: incoming.gainDb,
+    outgoingSeries: context.outgoingSeries,
+    incomingSeries: context.incomingSeries,
+  });
+  if (
+    profile.regions.outgoingSolo.medianLufs == null &&
+    profile.regions.incomingSolo.medianLufs == null
+  ) {
+    return null;
+  }
+  return {
+    policyVersion: profile.policyVersion,
+    ungainedDifferenceLu:
+      profile.regions.incomingSolo.medianLufs != null &&
+      profile.regions.outgoingSolo.medianLufs != null
+        ? Number(
+            (
+              profile.regions.incomingSolo.medianLufs - profile.regions.outgoingSolo.medianLufs
+            ).toFixed(2),
+          )
+        : null,
+    predictedEndpointStepLu: profile.predictedEndpointStepLu,
+    endpointVerdict: profile.endpointVerdict,
+    predictedBodyStepLu: profile.predictedBodyStepLu,
+    predictedOverlapExcursionLu: profile.predictedOverlapExcursionLu,
+    regions: {
+      outgoingSolo:
+        profile.regions.outgoingSolo.medianLufs == null
+          ? null
+          : {
+              medianLufs: profile.regions.outgoingSolo.medianLufs,
+              coverage: profile.regions.outgoingSolo.coverage ?? 0,
+            },
+      incomingSolo:
+        profile.regions.incomingSolo.medianLufs == null
+          ? null
+          : {
+              medianLufs: profile.regions.incomingSolo.medianLufs,
+              coverage: profile.regions.incomingSolo.coverage ?? 0,
+            },
+    },
+    measurement: profile.measurement,
   };
 }
 

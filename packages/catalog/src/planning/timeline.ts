@@ -62,8 +62,8 @@ import {
   planPhraseWindow,
   type PhraseWindow,
 } from "./windows.ts";
-import { buildJoinLoudnessProfile, type ProfileSeries } from "./loudness-profile.ts";
-import type { ResolvedJoinContext, ResolvedJoinLoudness } from "@dnb-crate/domain";
+import { buildResolvedJoinLoudness, type ProfileSeries } from "./loudness-profile.ts";
+import type { ResolvedJoinContext } from "@dnb-crate/domain";
 
 export type TimelineAnalysis = {
   gridOk: boolean;
@@ -1211,66 +1211,14 @@ export function buildEntries(
       if (!transition || !parameters || contract == null) {
         continue;
       }
-      const profile = buildJoinLoudnessProfile({
-        outgoingTrackId: outgoing.trackId,
-        incomingTrackId: incoming.trackId,
-        outgoing: {
-          sourceStartMs: outgoing.sourceStartMs,
-          sourceEndMs: outgoing.sourceEndMs,
-          playbackRate: outgoing.playbackRate,
-        },
-        incoming: {
-          sourceStartMs: incoming.sourceStartMs,
-          sourceEndMs: incoming.sourceEndMs,
-          playbackRate: incoming.playbackRate,
-        },
-        overlapMs: transition.durationMs,
-        incomingNextOverlapMs: incoming.transitionToNext?.durationMs ?? null,
+      const loudness = buildResolvedJoinLoudness(outgoing, incoming, {
         barMs,
-        outgoingGainDb: outgoing.gainDb,
-        incomingGainDb: incoming.gainDb,
         outgoingSeries: options.loudnessSeries(outgoing.trackId),
         incomingSeries: options.loudnessSeries(incoming.trackId),
       });
-      if (
-        profile.regions.outgoingSolo.medianLufs == null &&
-        profile.regions.incomingSolo.medianLufs == null
-      ) {
+      if (loudness == null) {
         continue;
       }
-      const loudness: ResolvedJoinLoudness = {
-        policyVersion: profile.policyVersion,
-        ungainedDifferenceLu:
-          profile.regions.incomingSolo.medianLufs != null &&
-          profile.regions.outgoingSolo.medianLufs != null
-            ? Number(
-                (
-                  profile.regions.incomingSolo.medianLufs - profile.regions.outgoingSolo.medianLufs
-                ).toFixed(2),
-              )
-            : null,
-        predictedEndpointStepLu: profile.predictedEndpointStepLu,
-        endpointVerdict: profile.endpointVerdict,
-        predictedBodyStepLu: profile.predictedBodyStepLu,
-        predictedOverlapExcursionLu: profile.predictedOverlapExcursionLu,
-        regions: {
-          outgoingSolo:
-            profile.regions.outgoingSolo.medianLufs == null
-              ? null
-              : {
-                  medianLufs: profile.regions.outgoingSolo.medianLufs,
-                  coverage: profile.regions.outgoingSolo.coverage ?? 0,
-                },
-          incomingSolo:
-            profile.regions.incomingSolo.medianLufs == null
-              ? null
-              : {
-                  medianLufs: profile.regions.incomingSolo.medianLufs,
-                  coverage: profile.regions.incomingSolo.coverage ?? 0,
-                },
-        },
-        measurement: profile.measurement,
-      };
       entries[index] = {
         ...outgoing,
         transitionToNext: {

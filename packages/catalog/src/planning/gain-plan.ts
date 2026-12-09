@@ -2,6 +2,7 @@ import {
   DomainError,
   LEVEL_MATCH_GAIN_POLICY_VERSION,
   solveSequenceGains,
+  type ResolvedJoinContext,
   type SequenceGainEntry,
   type SequenceGainJoin,
   type SetPlanEntry,
@@ -10,6 +11,7 @@ import {
 
 import {
   buildJoinLoudnessProfile,
+  buildResolvedJoinLoudness,
   type JoinLoudnessProfile,
   type ProfileDeck,
   type ProfileSeries,
@@ -180,7 +182,70 @@ export function seriesMapFor(
   return new Map(rows.map((row) => [row.trackId, row.series]));
 }
 
-const JOIN_CONTRACT_KEYS = ["resolvedJoin", "joinResolution"] as const;
+/**
+ * Synchronize stamped `resolvedJoin` contracts with updated entry gains
+ * without stripping alignment authority (Q03 + L01 + L03). Whenever either
+ * side of join `i` changed gain (or `alwaysUpdateLoudness` is set, e.g.
+ * post-backfill), `resolvedJoin.gain` is refreshed to the outgoing entry's
+ * resolved gain and `resolvedJoin.loudness` is recomputed under both
+ * entries' final gains.
+ */
+export function syncResolvedJoinContractsForGains(
+  entries: ReadonlyArray<SetPlanEntry>,
+  context: {
+    seriesByTrackId: Map<string, ProfileSeries>;
+    barMs: number | null;
+    changedEntryIds?: ReadonlySet<string>;
+  },
+): SetPlanEntry[] {
+  const result = [...entries];
+  for (let index = 0; index + 1 < result.length; index += 1) {
+    const outgoing = result[index]!;
+    const incoming = result[index + 1]!;
+    if (
+      context.changedEntryIds != null &&
+      !context.changedEntryIds.has(outgoing.id) &&
+      !context.changedEntryIds.has(incoming.id)
+    ) {
+      continue;
+    }
+    const transition = outgoing.transitionToNext;
+    const parameters = transition?.parameters as Record<string, unknown> | undefined;
+    const contract = parameters?.resolvedJoin as ResolvedJoinContext | undefined;
+    if (!transition || !parameters || contract == null) {
+      continue;
+    }
+    const loudness = buildResolvedJoinLoudness(outgoing, incoming, {
+      barMs: context.barMs,
+      outgoingSeries: context.seriesByTrackId.get(outgoing.trackId) ?? null,
+      incomingSeries: context.seriesByTrackId.get(incoming.trackId) ?? null,
+    });
+    const nextContract: ResolvedJoinContext = {
+      ...contract,
+      gain: {
+        gainDb: outgoing.gainDb,
+        source: outgoing.gainSource === "pinned" ? "pinned" : "derived",
+        policyVersion: outgoing.gainPolicy ?? LEVEL_MATCH_GAIN_POLICY_VERSION,
+        trackId: outgoing.trackId,
+      },
+      ...(loudness != null ? { loudness } : {}),
+    };
+    if (loudness == null && "loudness" in nextContract) {
+      delete nextContract.loudness;
+    }
+    result[index] = {
+      ...outgoing,
+      transitionToNext: {
+        ...transition,
+        parameters: {
+          ...parameters,
+          resolvedJoin: nextContract,
+        } as unknown as typeof transition.parameters,
+      },
+    };
+  }
+  return result;
+}
 
 /**
  * L04 planner integration: run the sequence solver over a built plan's
@@ -192,9 +257,10 @@ const JOIN_CONTRACT_KEYS = ["resolvedJoin", "joinResolution"] as const;
  * the level-match gains and the L06 repair / review path handles it —
  * planning does not silently drop tracks here).
  *
- * A gain change invalidates the stamped resolved-join contract of that
- * entry's outgoing transition (the contract records the OLD gain; L01
- * keeps one resolved value everywhere — the renderer re-resolves).
+ * Any gain change refreshes the stamped `resolvedJoin` contracts on every
+ * affected join (outgoing AND incoming sides) rather than stripping them,
+ * preserving planner alignment pins (Q03) and keeping one resolved gain +
+ * predicted loudness profile across entry, contract and manifest (L01/L03).
  */
 export function applySequenceGainsToEntries(
   entries: ReadonlyArray<SetPlanEntry>,
@@ -255,42 +321,30 @@ export function applySequenceGainsToEntries(
     return { entries: list, result };
   }
   const gainByEntryId = new Map(result.gains.map((gain) => [gain.entryId, gain.gainDb]));
+  const changedEntryIds = new Set<string>();
   const adjusted = list.map((entry) => {
     const solvedGain = gainByEntryId.get(entry.id);
     if (solvedGain == null || solvedGain === entry.gainDb || entry.gainSource === "pinned") {
       return entry;
     }
-    // The stamped join contract on this entry's outgoing transition
-    // records the old gain — strip it so one resolved value survives.
-    const transition = entry.transitionToNext;
-    const parameters = transition?.parameters as Record<string, unknown> | undefined;
-    let nextTransition = transition;
-    if (
-      transition &&
-      parameters &&
-      ("resolvedJoin" in parameters || "joinResolution" in parameters)
-    ) {
-      const rest: Record<string, unknown> = { ...parameters };
-      let touched = false;
-      for (const key of JOIN_CONTRACT_KEYS) {
-        if (key in rest) {
-          delete rest[key];
-          touched = true;
-        }
-      }
-      if (touched) {
-        rest.gainInvalidated = "sequence-solver";
-      }
-      nextTransition = { ...transition, parameters: rest as typeof transition.parameters };
-    }
+    changedEntryIds.add(entry.id);
     return {
       ...entry,
       gainDb: solvedGain,
       gainSource: "derived" as const,
       gainTrackId: entry.trackId,
       gainPolicy: LEVEL_MATCH_GAIN_POLICY_VERSION,
-      ...(nextTransition !== transition ? { transitionToNext: nextTransition } : {}),
     };
   });
-  return { entries: adjusted, result };
+  if (changedEntryIds.size === 0) {
+    return { entries: adjusted, result };
+  }
+  return {
+    entries: syncResolvedJoinContractsForGains(adjusted, {
+      seriesByTrackId: context.seriesByTrackId,
+      barMs: context.barMs,
+      changedEntryIds,
+    }),
+    result,
+  };
 }

@@ -56,6 +56,9 @@ export type RenderJobParams = {
   allowExcessiveTempo?: boolean;
   allowGridResidual?: boolean;
   allowOverlongDuration?: boolean;
+  /** L05: stage the 16-bit listen copy by job ID until checkRender verifies
+   * the mix, then promote atomically to the friendly plan-name path. */
+  deferListenPublish?: boolean;
   request?: FrozenRenderRequest;
 };
 
@@ -373,6 +376,14 @@ export class RenderJobRepository {
         ownerToken ?? null,
       );
     return this.require(id);
+  }
+
+  /** L05: update the persisted manifest (e.g. after promoting a verified
+   * staged listen copy to the friendly plan-name path). */
+  updateManifest(id: string, manifest: RenderManifestV1): void {
+    this.db
+      .prepare(`UPDATE render_jobs SET manifest_json = ? WHERE id = ?`)
+      .run(JSON.stringify(manifest), id);
   }
 
   markCancelled(id: string): StoredRenderJob {

@@ -1,3 +1,7 @@
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import path from "node:path";
+
 import { describe, expect, it } from "vitest";
 
 import {
@@ -34,6 +38,61 @@ describe("rubberband CLI", () => {
       expect(found.replaceAll("\\", "/")).toMatch(/rubberband(?:-r3)?(?:\.exe)?$/i);
     } else {
       expect(found).toBeNull();
+    }
+  });
+
+  it("discovers rubberband on PATH and respects explicit > env > bundled > PATH precedence (P0.6)", () => {
+    const dir = mkdtempSync(path.join(tmpdir(), "rb-path-test-"));
+    try {
+      const explicitFile = path.join(dir, "explicit-rb");
+      const envFile = path.join(dir, "env-rb");
+      const pathDir = path.join(dir, "bin");
+      const bundledDir = path.join(dir, "bundled");
+      const pathBin = path.join(
+        pathDir,
+        process.platform === "win32" ? "rubberband-r3.exe" : "rubberband-r3",
+      );
+      const bundledBin = path.join(
+        bundledDir,
+        process.platform === "win32" ? "rubberband.exe" : "rubberband",
+      );
+      writeFileSync(explicitFile, "");
+      writeFileSync(envFile, "");
+      mkdirSync(pathDir, { recursive: true });
+      mkdirSync(bundledDir, { recursive: true });
+      writeFileSync(pathBin, "");
+      writeFileSync(bundledBin, "");
+
+      expect(
+        resolveRubberbandCli(explicitFile, {
+          envPath: envFile,
+          bundledDir,
+          pathEnv: pathDir,
+        }),
+      ).toBe(explicitFile);
+      expect(
+        resolveRubberbandCli(null, {
+          envPath: envFile,
+          bundledDir,
+          pathEnv: pathDir,
+        }),
+      ).toBe(envFile);
+      expect(
+        resolveRubberbandCli(null, {
+          envPath: null,
+          bundledDir,
+          pathEnv: pathDir,
+        }),
+      ).toBe(bundledBin);
+      expect(
+        resolveRubberbandCli(null, {
+          envPath: null,
+          bundledDir: null,
+          pathEnv: pathDir,
+        }),
+      ).toBe(pathBin);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
     }
   });
 });

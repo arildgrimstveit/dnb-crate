@@ -105,17 +105,57 @@ function bundledToolsRoot(): string {
   return process.cwd();
 }
 
-export function resolveRubberbandCli(explicit?: string | null): string | null {
-  const bundled = path.resolve(bundledToolsRoot(), BUNDLED_DIR);
+export function resolveRubberbandCli(
+  explicit?: string | null,
+  options?: {
+    envPath?: string | null;
+    bundledDir?: string | null;
+    pathEnv?: string | null;
+    platform?: NodeJS.Platform;
+  },
+): string | null {
+  const platform = options?.platform ?? process.platform;
+  const bundled =
+    options?.bundledDir !== undefined
+      ? options.bundledDir
+      : path.resolve(bundledToolsRoot(), BUNDLED_DIR);
+  const envPath =
+    options?.envPath !== undefined ? options.envPath : process.env.DNB_CRATE_RUBBERBAND_PATH;
   const candidates = [
     explicit,
-    process.env.DNB_CRATE_RUBBERBAND_PATH,
-    path.join(bundled, "rubberband.exe"),
-    path.join(bundled, "rubberband-r3.exe"),
+    envPath,
+    ...(bundled
+      ? [
+          path.join(bundled, "rubberband.exe"),
+          path.join(bundled, "rubberband-r3.exe"),
+          path.join(bundled, "rubberband"),
+          path.join(bundled, "rubberband-r3"),
+        ]
+      : []),
   ];
   for (const candidate of candidates) {
     if (candidate && existsSync(candidate)) {
       return candidate;
+    }
+  }
+  // P0.6: fall back to PATH discovery so Linux/macOS/Windows users with a
+  // package-manager install (`apt install rubberband-cli`, `brew install
+  // rubberband`, etc.) do not have to set DNB_CRATE_RUBBERBAND_PATH.
+  const pathEnv = options?.pathEnv !== undefined ? options.pathEnv : (process.env.PATH ?? "");
+  const names =
+    platform === "win32"
+      ? ["rubberband.exe", "rubberband-r3.exe", "rubberband", "rubberband-r3"]
+      : ["rubberband", "rubberband-r3"];
+  if (pathEnv) {
+    for (const rawDir of pathEnv.split(path.delimiter)) {
+      const dir = rawDir.replace(/^"|"$/g, "");
+      if (!dir) continue;
+      for (const name of names) {
+        const full = path.join(dir, name);
+        if (existsSync(full)) {
+          return full;
+        }
+      }
     }
   }
   return null;

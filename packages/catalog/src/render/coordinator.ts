@@ -587,6 +587,7 @@ export class RenderCoordinator {
     allowExcessiveTempo?: boolean;
     allowGridResidual?: boolean;
     allowOverlongDuration?: boolean;
+    deferListenPublish?: boolean;
   }): Promise<{ job: RenderJob; warnings: string[] }> {
     const stored = this.requirePlan(input.setPlanId);
     const validation = await this.validatePlan(input.setPlanId, {
@@ -629,6 +630,7 @@ export class RenderCoordinator {
         allowExcessiveTempo: input.allowExcessiveTempo,
         allowGridResidual: input.allowGridResidual,
         allowOverlongDuration: input.allowOverlongDuration,
+        ...(input.deferListenPublish ? { deferListenPublish: true } : {}),
         request: await freezeRenderRequest(
           stored.plan,
           this.analyses,
@@ -862,6 +864,43 @@ export class RenderCoordinator {
     return job.manifest;
   }
 
+  /**
+   * L05: atomically promote a job-staged listen copy (`renders/{jobId}.listen.flac`)
+   * to the friendly plan-name path ONLY after checkRender verifies the mix.
+   * No-op (returns existing path) when the job did not defer listen publication.
+   */
+  async promoteVerifiedListen(renderJobId: string): Promise<string | null> {
+    const job = this.jobs.findById(renderJobId);
+    if (!job || job.status !== "succeeded" || !job.manifest?.listenRootRelativePath) {
+      return job?.manifest?.listenRootRelativePath ?? null;
+    }
+    if (!job.params.deferListenPublish) {
+      return job.manifest.listenRootRelativePath;
+    }
+    const plan = job.params.request?.plan ?? this.plans.findById(job.setPlanId)?.plan;
+    if (!plan) {
+      return job.manifest.listenRootRelativePath;
+    }
+    const friendlyRel = listenRenderRelPath(plan.name, job.id).split(path.sep).join("/");
+    if (job.manifest.listenRootRelativePath === friendlyRel) {
+      return friendlyRel;
+    }
+    const root = path.resolve(this.config.outputRoot);
+    const stagedAbs = path.resolve(root, job.manifest.listenRootRelativePath);
+    const friendlyAbs = path.resolve(root, friendlyRel);
+    if (!isPathInsideRoot(stagedAbs, root) || !isPathInsideRoot(friendlyAbs, root)) {
+      return job.manifest.listenRootRelativePath;
+    }
+    await mkdir(path.dirname(friendlyAbs), { recursive: true });
+    await rename(stagedAbs, friendlyAbs);
+    const updatedManifest: RenderManifestV1 = {
+      ...job.manifest,
+      listenRootRelativePath: friendlyRel,
+    };
+    this.jobs.updateManifest(job.id, updatedManifest);
+    return friendlyRel;
+  }
+
   async checkRender(
     renderJobId: string,
     abortSignal?: AbortSignal,
@@ -1011,6 +1050,16 @@ export class RenderCoordinator {
                 nextOverlapMs,
             )
           : null;
+      const prevJoinOverlapEndMs =
+        i > 0 ? Math.round(outgoing.timelineStartMs + prevOverlap) : null;
+      const inferredOutputBpm =
+        alignmentMode === "bar" &&
+        outgoing.alignmentPeriodMs != null &&
+        outgoing.alignmentPeriodMs > 0
+          ? (4 * 60_000) / outgoing.alignmentPeriodMs
+          : outTrack?.bpm != null && outTrack.bpm > 0
+            ? outTrack.bpm * (outgoing.playbackRate > 0 ? outgoing.playbackRate : 1)
+            : null;
       // L05 curve verdict: cached per join when the whole verdict was
       // reusable, else evaluated from the single continuous master pass.
       const levelCheck =
@@ -1022,10 +1071,11 @@ export class RenderCoordinator {
               barMs: outputBarMs({
                 overlapMs: overlap,
                 barCount: outgoing.barCount ?? null,
-                bpm: null,
+                bpm: inferredOutputBpm,
                 playbackRate: outgoing.playbackRate,
               }),
               durationMs,
+              prevJoinOverlapEndMs,
               nextJoinOverlapStartMs,
             })
           : null);
@@ -1860,7 +1910,13 @@ export class RenderCoordinator {
             return;
           }
           this.jobs.updateProgress(job.id, 0.96, "listen-encode");
-          const listenRel = listenRenderRelPath(plan.name, job.id);
+          // L05: when deferListenPublish is requested (mix workflows), write
+          // the 16-bit listen FLAC to a job-unique staged path so unverified
+          // bytes NEVER overwrite an existing friendly plan-name listen file
+          // before checkRender passes.
+          const listenRel = job.params.deferListenPublish
+            ? path.join("renders", `${job.id}.listen.flac`)
+            : listenRenderRelPath(plan.name, job.id);
           const listenAbs = path.resolve(this.config.outputRoot, listenRel);
           if (!isPathInsideRoot(listenAbs, path.resolve(this.config.outputRoot))) {
             warnings.push("Listen path escaped outputRoot; skipped the 16-bit copy.");

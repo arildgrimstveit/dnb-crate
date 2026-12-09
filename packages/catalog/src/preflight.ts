@@ -236,10 +236,16 @@ export class PreflightService {
     const rubberbandExecutable = resolveRubberbandCli(this.config.rubberbandPath);
     dependencies.rubberband = rubberbandExecutable;
     if (!(await this.rubberbandReady())) {
+      const installHint =
+        process.platform === "darwin"
+          ? "Install Rubber Band 3+ (`brew install rubberband`), put `rubberband` on PATH, or set `rubberbandPath` / `DNB_CRATE_RUBBERBAND_PATH`."
+          : process.platform === "win32"
+            ? "Download the Rubber Band 4 CLI into `tools/rubberband-cli/`, put `rubberband.exe` on PATH, or set `rubberbandPath` / `DNB_CRATE_RUBBERBAND_PATH`."
+            : "Install Rubber Band 3+ (`sudo apt-get install rubberband-cli`), put `rubberband` on PATH, or set `rubberbandPath` / `DNB_CRATE_RUBBERBAND_PATH`.";
       issue(
         "RUBBERBAND_REQUIRED",
         "Standalone Rubber Band R3 is required for the default tempo-matching policy (join-only timing v2).",
-        "Restore the bundled tools/rubberband-cli executable, or install Rubber Band 3+ and configure rubberbandPath.",
+        installHint,
       );
     }
     return { ready: !issues.some((item) => item.severity === "error"), issues, dependencies };
