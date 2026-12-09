@@ -221,6 +221,8 @@ export type {
   BeatGrid,
   BeatGridSummary,
   MusicalKeyEstimate,
+  GridPhaseInterval,
+  GridPhaseIntervalState,
   SonicDescriptors,
   TempoEvidence,
   SuggestedCue,

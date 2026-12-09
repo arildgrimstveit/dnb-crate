@@ -296,6 +296,19 @@ export const sonicDescriptorsSchema = z.object({
   gridPhaseMaxErrorMs: z.number().nullable().optional(),
   gridPhaseSuspect: z.boolean().nullable().optional(),
   beatPhaseHistogram: z.array(z.number()).nullable().optional(),
+  gridPhaseIntervals: z
+    .array(
+      z.object({
+        startMs: z.number(),
+        endMs: z.number(),
+        offsetMs: z.number(),
+        margin: z.number(),
+        energy: z.number(),
+        state: z.enum(["agree", "disagree", "insufficient"]),
+      }),
+    )
+    .nullable()
+    .optional(),
 });
 
 export type TimeIndexedLoudness = {

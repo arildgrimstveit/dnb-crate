@@ -65,7 +65,8 @@ import {
 import { buildResolvedJoinLoudness, type ProfileSeries } from "./loudness-profile.ts";
 import { stampPredictedResiduals } from "./predicted-residual.ts";
 import { selectBestJoinCandidate, type JoinCandidateMemo } from "./join-candidates.ts";
-import type { ResolvedJoinContext } from "@dnb-crate/domain";
+import { localTimingConfidence, pairLocalTimingConfidence } from "./local-timing.ts";
+import type { GridPhaseInterval, ResolvedJoinContext } from "@dnb-crate/domain";
 
 export type TimelineAnalysis = {
   gridOk: boolean;
@@ -135,6 +136,7 @@ export type TimelineAnalysis = {
      *  somewhere beyond the trust threshold — aligned blends on it risk
      *  constant sub-beat flams. */
     gridPhaseSuspect?: boolean | null;
+    gridPhaseIntervals?: GridPhaseInterval[] | null;
     bars?: {
       rms: number[];
       sub?: number[];
@@ -1187,8 +1189,36 @@ export function buildEntries(
                   typeof priorParameters.onsetLockBeats === "number"
                     ? priorParameters.onsetLockBeats
                     : null,
-                confidence: null,
-                coverage: null,
+                ...(() => {
+                  const outOverlapStart =
+                    sourceEndMs -
+                    outputToSourceMs(
+                      baseTransition.durationMs,
+                      playbackRate > 0 ? playbackRate : 1,
+                    );
+                  const inRate = rateFromPrior[index + 1]
+                    ? ((existing?.get(nextTrack.id)?.playbackRate as number) ?? 1)
+                    : (rates[index + 1] ?? 1);
+                  const inStart = incomingStartMs ?? 0;
+                  const inOverlapEnd =
+                    inStart + outputToSourceMs(baseTransition.durationMs, inRate > 0 ? inRate : 1);
+                  const pairTiming = pairLocalTimingConfidence(
+                    localTimingConfidence(
+                      track.analysis?.descriptors?.gridPhaseIntervals,
+                      outOverlapStart,
+                      sourceEndMs,
+                    ),
+                    localTimingConfidence(
+                      nextTrack.analysis?.descriptors?.gridPhaseIntervals,
+                      inStart,
+                      inOverlapEnd,
+                    ),
+                  );
+                  return {
+                    confidence: pairTiming.confidence,
+                    coverage: pairTiming.coverage,
+                  };
+                })(),
               },
               evidence: {
                 outgoingFingerprint: track.fileFingerprint ?? "",
@@ -1399,6 +1429,7 @@ export function analysisToTimeline(
       grooveSyncopation?: number | null;
       backbeatConcentration?: number | null;
       gridPhaseSuspect?: boolean | null;
+      gridPhaseIntervals?: GridPhaseInterval[] | null;
       audioStartMs?: number | null;
       audioEndMs?: number | null;
       bars?: {
@@ -1505,6 +1536,7 @@ export function analysisToTimeline(
           grooveSyncopation: analysis.descriptors.grooveSyncopation ?? null,
           backbeatConcentration: analysis.descriptors.backbeatConcentration ?? null,
           gridPhaseSuspect: analysis.descriptors.gridPhaseSuspect ?? null,
+          gridPhaseIntervals: analysis.descriptors.gridPhaseIntervals ?? null,
           bars: analysis.descriptors.bars ?? null,
         }
       : null,

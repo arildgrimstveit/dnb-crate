@@ -64,6 +64,7 @@ export function stripGridIndexedFeatures(row: StoredTrackAnalysis): StoredTrackA
           gridPhaseMaxErrorMs: null,
           gridPhaseSuspect: null,
           beatPhaseHistogram: null,
+          gridPhaseIntervals: null,
         }
       : descriptors,
   };

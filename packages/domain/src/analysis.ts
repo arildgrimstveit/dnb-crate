@@ -67,6 +67,21 @@ export type TempoEvidence = {
   agreement?: number;
 };
 
+export type GridPhaseIntervalState = "agree" | "disagree" | "insufficient";
+
+/** W2.2 (DSP 3.14): one contiguous 8-bar local timing confidence interval on
+ * the kick+snare backbone envelope. Distinguishes "drums agree with stored
+ * grid", "drums disagree" (sub-beat phase shift 20-110 ms beating stored
+ * grid by >25%), and "too little drum evidence to judge". */
+export type GridPhaseInterval = {
+  startMs: number;
+  endMs: number;
+  offsetMs: number;
+  margin: number;
+  energy: number;
+  state: GridPhaseIntervalState;
+};
+
 export type SonicDescriptors = {
   integratedLufs: number | null;
   /** Stored JSON key is historical: this is short-term RMS dBFS (no K-weighting,
@@ -120,6 +135,9 @@ export type SonicDescriptors = {
    * at the ⅓ and ⅔ positions) that reads as misaligned when blended
    * under straight material. Peak-normalized to 1. */
   beatPhaseHistogram?: number[] | null;
+  /** W2.2 (DSP 3.14): contiguous 8-bar local timing confidence intervals
+   * across the whole track on the kick+snare backbone envelope. */
+  gridPhaseIntervals?: GridPhaseInterval[] | null;
 };
 
 export type TrackAnalysis = {

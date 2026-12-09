@@ -113,6 +113,7 @@ export const SONIC_DESCRIPTOR_KEYS = [
   "gridPhaseMaxErrorMs",
   "gridPhaseSuspect",
   "beatPhaseHistogram",
+  "gridPhaseIntervals",
 ] as const;
 
 /** Every property name of BarEnergySeries. */

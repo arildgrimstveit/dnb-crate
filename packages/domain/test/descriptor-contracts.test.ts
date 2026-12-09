@@ -60,6 +60,9 @@ function populatedDescriptor(): SonicDescriptors {
     gridPhaseMaxErrorMs: 93,
     gridPhaseSuspect: true,
     beatPhaseHistogram: Array.from({ length: 20 }, (_, i) => (i === 0 ? 1 : 0.1)),
+    gridPhaseIntervals: [
+      { startMs: 0, endMs: 11034, offsetMs: 2.1, margin: 1.05, energy: 0.4, state: "agree" },
+    ],
   };
 }
 

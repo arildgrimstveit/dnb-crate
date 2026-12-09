@@ -8,8 +8,11 @@ import {
   outputToSourceMs,
   phraseDurationMs,
   windowShortTermLoudness,
+  type GridPhaseInterval,
   type PhraseBarCount,
 } from "@dnb-crate/domain";
+
+import { localTimingConfidence, pairLocalTimingConfidence } from "./local-timing.ts";
 
 import { buildJoinLoudnessProfile, type ProfileSeries } from "./loudness-profile.ts";
 import { predictJoinResidualMs } from "./predicted-residual.ts";
@@ -34,6 +37,7 @@ export type JoinCandidateTrack = WindowTrack & {
         truePeakDb?: number | null;
         descriptors?: {
           grooveSyncopation?: number | null;
+          gridPhaseIntervals?: GridPhaseInterval[] | null;
           bars?: { syncopation?: Array<number | null> | null } | null;
         } | null;
       })
@@ -506,6 +510,24 @@ export function selectBestJoinCandidate(
       }
     }
 
+    // W2.2 (Decision D2): apply local timing confidence as a ranking signal
+    // until calibrated against the 98 owner-accepted joins. `disagree` on
+    // either overlap side incurs a strong penalty; `insufficient` abstains
+    // with a mild lower rank.
+    const localTiming = pairLocalTimingConfidence(
+      localTimingConfidence(
+        outgoing.analysis?.descriptors?.gridPhaseIntervals,
+        Math.max(outStart, outEnd - outOverlapSrc),
+        outEnd,
+      ),
+      localTimingConfidence(
+        incoming.analysis?.descriptors?.gridPhaseIntervals,
+        inStart,
+        Math.min(inEnd, inStart + inOverlapSrc),
+      ),
+    );
+    const localTimingAdj =
+      localTiming.state === "disagree" ? -1.5 : localTiming.state === "agree" ? 0.25 : 0;
     const residualBonus =
       residual.residualMs === 0
         ? 0.5
@@ -513,7 +535,7 @@ export function selectBestJoinCandidate(
           ? Math.max(0, 0.4 - Math.abs(residual.residualMs) / 100)
           : 0;
     const barBonus = baked.barCount === 32 ? 0.15 : baked.barCount === 16 ? 0.1 : -0.5;
-    const score = item.baseScore + residualBonus + loudnessBonus + barBonus;
+    const score = item.baseScore + residualBonus + loudnessBonus + localTimingAdj + barBonus;
 
     evaluated.push({
       key: item.key,
@@ -544,7 +566,7 @@ export function selectBestJoinCandidate(
       const eb = Math.abs(b.combinedOverlapExcursionLu ?? 0);
       if (Math.abs(ea - eb) > 0.25) return ea - eb;
     }
-    return b.score - a.score || a.key.localeCompare(b.key);
+    return b.score - a.score || b.window.mixOutMs - a.window.mixOutMs || a.key.localeCompare(b.key);
   });
 
   const bestScore = survivors[0]!.score;

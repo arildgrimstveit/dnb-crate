@@ -10,8 +10,11 @@ import {
   publishedReferenceCandidates,
   resolvePublishedReferenceBpm,
   snapToNearestBeat,
+  type GridPhaseInterval,
   type TrackSection,
 } from "@dnb-crate/domain";
+
+import { scanGridPhaseIntervals } from "./grid-phase-intervals.ts";
 
 import {
   collectChromaFrame,
@@ -1349,6 +1352,7 @@ export const dspAnalyzer: AudioAnalyzer = {
     let downbeatConfidence: number | null = null;
     let gridPhaseMaxErrorMs: number | null = null;
     let beatPhaseHistogram: number[] | null = null;
+    let gridPhaseIntervals: GridPhaseInterval[] | null = null;
     const dropHint = detectDropMs(subEnergy, hopMs, durationMs);
     if (bpm !== null && !gridRejected) {
       beatTimesMs = trackBeats(tempoOnset, tempoHopMs, bpm, gridOffsetMs, durationMs);
@@ -1382,6 +1386,13 @@ export const dspAnalyzer: AudioAnalyzer = {
       );
       gridPhaseMaxErrorMs = phaseDiag?.maxErrorMs ?? null;
       beatPhaseHistogram = phaseDiag?.beatPhaseHistogram ?? null;
+      gridPhaseIntervals = scanGridPhaseIntervals(
+        backboneOnset,
+        hopMs,
+        beatTimesMs,
+        bpm,
+        durationMs,
+      );
     }
 
     const dropFrame = dropHint !== null ? Math.round(dropHint / hopMs) : 0;
@@ -1562,6 +1573,8 @@ export const dspAnalyzer: AudioAnalyzer = {
         gridPhaseSuspect:
           gridPhaseMaxErrorMs == null ? null : gridPhaseMaxErrorMs > GRID_PHASE_SUSPECT_MS,
         beatPhaseHistogram: beatPhaseHistogram?.map((v) => Number(v.toFixed(3))) ?? null,
+        gridPhaseIntervals:
+          gridPhaseIntervals && gridPhaseIntervals.length > 0 ? gridPhaseIntervals : null,
         backbeatConcentration:
           beatTimesMs.length >= 8 && downbeatTimesMs.length >= 2
             ? Number(

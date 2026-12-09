@@ -193,6 +193,11 @@ export function enumeratePhraseWindowCandidates(
       },
     });
   }
-  results.sort((a, b) => b.baseScore - a.baseScore || a.key.localeCompare(b.key));
+  results.sort(
+    (a, b) =>
+      b.baseScore - a.baseScore ||
+      b.window.mixOutMs - a.window.mixOutMs ||
+      a.key.localeCompare(b.key),
+  );
   return results;
 }
