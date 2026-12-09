@@ -2907,7 +2907,7 @@ describe("descriptor filters and mood presets", () => {
     }
     const refused = createPlan(shortCatalog, {
       name: "Refuse fat extra",
-      targetDurationMs: 500_000,
+      targetDurationMs: 320_000,
       startTrackId: start,
       endTrackId: ending,
       seed: 1,
@@ -2978,7 +2978,9 @@ describe("structural edits invalidate changed adjacencies only (F7)", () => {
     }
     const created = createPlan(catalog, {
       name: "F7 move fixture",
-      targetDurationMs: 100_000 * entryCount,
+      // W4.5 scaled tolerance (30 s): target the actual playable span of
+      // `entryCount` 100 s tracks with ~22 s overlaps.
+      targetDurationMs: 100_000 + (entryCount - 1) * 78_000,
       seed: 11,
       explorationWeight: 0,
     });

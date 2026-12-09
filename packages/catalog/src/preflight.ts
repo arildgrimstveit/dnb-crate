@@ -1,4 +1,4 @@
-import { access, mkdir, mkdtemp, realpath, rm, stat } from "node:fs/promises";
+import { access, mkdir, mkdtemp, realpath, rm, stat, statfs } from "node:fs/promises";
 import { constants } from "node:fs";
 import path from "node:path";
 import {
@@ -108,7 +108,11 @@ export class PreflightService {
     }
   }
 
-  async check(): Promise<{
+  async check(options?: {
+    targetDurationMinutes?: number;
+    nodeVersion?: string;
+    statfsFn?: typeof statfs;
+  }): Promise<{
     ready: boolean;
     issues: MixIssue[];
     dependencies: Record<string, string | null>;
@@ -126,6 +130,41 @@ export class PreflightService {
       nextAction: string,
       severity: "error" | "warning" = "error",
     ) => issues.push({ code, severity, stage: "preflight", retryable: true, message, nextAction });
+
+    // W4.2: Node >= 24 check (built-in node:sqlite and modern fs APIs).
+    const nodeVer = options?.nodeVersion ?? process.versions.node;
+    const nodeMajor = Number(nodeVer.split(".")[0]);
+    if (!Number.isFinite(nodeMajor) || nodeMajor < 24) {
+      issue(
+        "NODE_VERSION_UNSUPPORTED",
+        `Node.js ${nodeVer} is unsupported; DnB Crate requires Node.js 24 or later.`,
+        "Install Node.js 24+ (https://nodejs.org/) and re-run preflight.",
+      );
+    }
+
+    // W4.2: database path writability check.
+    if (this.config.databasePath !== ":memory:") {
+      try {
+        const dbAbs = path.resolve(this.config.databasePath);
+        const dbDir = path.dirname(dbAbs);
+        await mkdir(dbDir, { recursive: true });
+        await access(dbDir, constants.W_OK);
+        try {
+          await access(dbAbs, constants.F_OK);
+          await access(dbAbs, constants.W_OK);
+        } catch (err) {
+          if ((err as NodeJS.ErrnoException)?.code !== "ENOENT") {
+            throw err;
+          }
+        }
+      } catch {
+        issue(
+          "DATABASE_UNWRITABLE",
+          "databasePath or its parent directory is not writable.",
+          "Check databasePath permissions or point databasePath at a writable directory.",
+        );
+      }
+    }
     const roots: string[] = [];
     for (const [index, root] of this.config.libraryRoots.entries()) {
       try {
@@ -159,6 +198,26 @@ export class PreflightService {
       } else {
         const probe = await mkdtemp(path.join(output, ".dnb-write-"));
         await rm(probe, { recursive: true });
+        // W4.2: free disk space estimate for master + listen + float pairwise
+        // intermediates (~15 MiB/min, minimum 256 MiB floor).
+        const statfsImpl = options?.statfsFn ?? statfs;
+        try {
+          const fsStats = await statfsImpl(output);
+          const freeBytes = Number(fsStats.bavail) * Number(fsStats.bsize);
+          const durationMin = Math.max(15, options?.targetDurationMinutes ?? 60);
+          const requiredBytes = Math.max(256, durationMin * 15) * 1024 * 1024;
+          if (Number.isFinite(freeBytes) && freeBytes < requiredBytes) {
+            const freeMb = Math.round(freeBytes / (1024 * 1024));
+            const needMb = Math.round(requiredBytes / (1024 * 1024));
+            issue(
+              "OUTPUT_LOW_DISK",
+              `outputRoot has only ~${freeMb} MiB free; a ${durationMin}-minute render needs at least ~${needMb} MiB for master, listen copy, and float intermediates.`,
+              "Free disk space under outputRoot or configure outputRoot on a drive with more free space.",
+            );
+          }
+        } catch {
+          // statfs unsupported on exotic filesystems; leave unblocked.
+        }
       }
     } catch {
       issue(
@@ -196,12 +255,19 @@ export class PreflightService {
       }
       dependencies.ffmpeg = binaries?.ffmpegVersion ?? null;
       dependencies.ffprobe = binaries?.ffprobeVersion ?? null;
-      if (!binaries || !ffmpegAlignedReady(binaries))
+      if (!binaries || !ffmpegAlignedReady(binaries)) {
+        const ffmpegHint =
+          process.platform === "darwin"
+            ? "Install FFmpeg (`brew install ffmpeg`) or configure ffmpegPath and ffprobePath."
+            : process.platform === "win32"
+              ? "Install FFmpeg (`winget install --id=Gyan.FFmpeg -e`) or configure ffmpegPath and ffprobePath."
+              : "Install FFmpeg (`sudo apt-get install ffmpeg`) or configure ffmpegPath and ffprobePath.";
         issue(
           "FFMPEG_UNAVAILABLE",
           "FFmpeg/ffprobe or required audio filters are unavailable.",
-          "Install supported FFmpeg and ffprobe; configure ffmpegPath and ffprobePath.",
+          ffmpegHint,
         );
+      }
     } catch {
       issue(
         "FFMPEG_UNAVAILABLE",

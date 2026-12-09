@@ -336,7 +336,9 @@ describe("required transitions and strict quality", () => {
     seedTrack(catalog, { title: "Filler", artist: "C", camelot: "8A", durationMs: 180_000 });
     const created = catalog.service.createSetPlan({
       name: "short-skip",
-      targetDurationMs: 250_000,
+      // W4.5 scaled tolerance (30 s): Open + Filler (~290s) lands inside
+      // 280s +/- 30s without admitting Tiny (40s).
+      targetDurationMs: 280_000,
       startTrackId: start,
       seed: 1,
     });

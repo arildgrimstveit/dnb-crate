@@ -4,8 +4,10 @@ export function usage(): string {
   return `Usage: ${APP_NAME} <command>
 
 Commands:
-  mix:create --brief-json FILE [--request-token TOKEN] [--wait]
-  mix:create --name TEXT [--duration-min N | --duration-ms N] [--seed N] [--wait]
+  config:init --library DIR [--library DIR ...] [--output DIR] [--database FILE] [--force]
+  demo:create [--duration-min N] [--seed N]
+  mix:create --brief-json FILE [--request-token TOKEN] [--no-auto-repair] [--wait]
+  mix:create --name TEXT [--duration-min N | --duration-ms N] [--mood PRESET] [--energy steady|build|peak|wave] [--seed N] [--no-auto-repair] [--wait]
   mix:status --id UUID
   mix:resume --id UUID [--wait]
   mix:cancel --id UUID

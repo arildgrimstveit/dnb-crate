@@ -1,7 +1,7 @@
 import { readFileSync } from "node:fs";
 
-import type { CatalogRuntime } from "@dnb-crate/catalog";
-import { createSetPlanInputSchema } from "@dnb-crate/domain";
+import { formatFinalMixReportText, type CatalogRuntime } from "@dnb-crate/catalog";
+import { ENERGY_ARC_PRESETS, MOOD_PRESETS, createSetPlanInputSchema } from "@dnb-crate/domain";
 
 import { flag, option, printJson } from "../args.ts";
 
@@ -26,19 +26,37 @@ export async function run(
         const briefPath = option(args, "--brief-json");
         const numberOption = (name: string) =>
           option(args, name) === undefined ? undefined : Number(option(args, name));
-        const brief = createSetPlanInputSchema.parse(
-          briefPath
-            ? JSON.parse(readFileSync(briefPath, "utf8"))
-            : {
-                name: option(args, "--name"),
-                targetDurationMinutes: numberOption("--duration-min"),
-                targetDurationMs: numberOption("--duration-ms"),
-                seed: numberOption("--seed"),
-              },
-        );
+        const moodArg = option(args, "--mood");
+        if (moodArg !== undefined && !(moodArg in MOOD_PRESETS)) {
+          throw new Error(
+            `Unknown --mood "${moodArg}". Valid presets: ${Object.keys(MOOD_PRESETS).join(", ")}`,
+          );
+        }
+        const energyArg = option(args, "--energy");
+        if (energyArg !== undefined && !(energyArg in ENERGY_ARC_PRESETS)) {
+          throw new Error(
+            `Unknown --energy "${energyArg}". Valid presets: ${Object.keys(ENERGY_ARC_PRESETS).join(", ")}`,
+          );
+        }
+        const rawBrief = briefPath
+          ? (JSON.parse(readFileSync(briefPath, "utf8")) as Record<string, unknown>)
+          : {
+              name: option(args, "--name"),
+              targetDurationMinutes: numberOption("--duration-min"),
+              targetDurationMs: numberOption("--duration-ms"),
+              seed: numberOption("--seed"),
+            };
+        if (moodArg !== undefined) {
+          rawBrief.preferredMoods = [moodArg];
+        }
+        if (energyArg !== undefined) {
+          rawBrief.requestedArc = ENERGY_ARC_PRESETS[energyArg as keyof typeof ENERGY_ARC_PRESETS];
+        }
+        const brief = createSetPlanInputSchema.parse(rawBrief);
         workflow = runtime.workflows.start({
           brief,
           requestToken: option(args, "--request-token") ?? crypto.randomUUID(),
+          ...(flag(args, "--no-auto-repair") ? { autoRepair: false } : {}),
         });
       } else if (command === "mix:resume") workflow = await runtime.workflows.resume(id!);
       else if (command === "mix:cancel") workflow = runtime.workflows.cancel(id!);
@@ -59,6 +77,14 @@ export async function run(
         } finally {
           clearInterval(progress);
         }
+        if (workflow.result?.report) {
+          process.stderr.write(`\n${formatFinalMixReportText(workflow.result.report)}\n`);
+        }
+        if (workflow.status === "failed" || workflow.status === "blocked") {
+          process.stderr.write(
+            `Workflow ${workflow.id} ended ${workflow.status} at stage ${workflow.stage}.\nResume: pnpm cli mix:resume --id ${workflow.id} --wait\n`,
+          );
+        }
       }
       const unsuccessful = workflow.status === "failed" || workflow.status === "blocked";
       printJson(
@@ -69,7 +95,12 @@ export async function run(
                 code: `MIX_WORKFLOW_${workflow.status.toUpperCase()}`,
                 message: `${workflow.issues[0]?.message ?? `Mix workflow ended ${workflow.status}.`} (stage ${workflow.stage}; run mix:status --id ${workflow.id} for the full report)`,
                 retryable: workflow.status === "blocked",
-                details: { stage: workflow.stage, issues: workflow.issues },
+                details: {
+                  workflowId: workflow.id,
+                  resumeCommand: `pnpm cli mix:resume --id ${workflow.id} --wait`,
+                  stage: workflow.stage,
+                  issues: workflow.issues,
+                },
               },
             }
           : { ok: true, data: workflow },

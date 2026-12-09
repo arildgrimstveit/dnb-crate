@@ -4,6 +4,8 @@ import pino from "pino";
 
 import { run as runAnalysisCommands } from "./commands/analysis.ts";
 import { run as runCatalogCommands } from "./commands/catalog.ts";
+import { runConfigInit } from "./commands/config-init.ts";
+import { runDemoCreate } from "./commands/demo.ts";
 import { run as runPlanCommands } from "./commands/plans.ts";
 import { run as runRenderCommands } from "./commands/renders.ts";
 import { run as runTransitionCommands } from "./commands/transitions.ts";
@@ -40,8 +42,19 @@ async function main(): Promise<void> {
     return;
   }
 
+  // W4.1: config:init runs BEFORE loadConfig() because no config file exists yet.
+  if (command === "config:init") {
+    await runConfigInit(args, createLogger("error"));
+    return;
+  }
+
   const config = loadConfig();
   const logger = createLogger(config.logLevel);
+  // W4.6: demo:create runs against its own isolated catalog under <outputRoot>/demo.
+  if (command === "demo:create") {
+    await runDemoCreate(args, config, logger);
+    return;
+  }
   const workerNeed = cliWorkerNeed(command, args);
   const runtime = createCatalogRuntime(config, logger, { passive: workerNeed !== "process" });
   try {

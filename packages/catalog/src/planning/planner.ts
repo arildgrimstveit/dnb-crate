@@ -1,7 +1,7 @@
 import {
   DEFAULT_ARTIST_REPEAT_SPACING,
-  DURATION_TOLERANCE_MS,
-  DURATION_QUALITY_WINDOW_MS,
+  durationToleranceMs,
+  durationQualityWindowMs,
   resolveTargetDurationMs,
   PLANNER_CANDIDATE_CAP,
   PLANNER_LOOKAHEAD_CONTINUATIONS,
@@ -86,6 +86,8 @@ export function draftSetPlan(
 ): { plan: SetPlanV1; explanation: PlanExplanation; partial: boolean; partialReasons: string[] } {
   const seed = input.seed ?? 1;
   const targetDurationMs = resolveTargetDurationMs(input);
+  const targetToleranceMs = durationToleranceMs(targetDurationMs);
+  const qualityWindowMs = durationQualityWindowMs(targetDurationMs);
   const spacing = input.artistRepeatSpacing ?? DEFAULT_ARTIST_REPEAT_SPACING;
   const requestedArc = input.requestedArc ?? DEFAULT_ARC;
   const excludedIds = new Set(input.excludedTrackIds ?? []);
@@ -386,7 +388,7 @@ export function draftSetPlan(
       ? playableFromAnalysis(reservedEnd, analyses.get(reservedEnd.id))
       : 0;
     if (
-      currentDuration + reservedDuration >= targetDurationMs - DURATION_TOLERANCE_MS &&
+      currentDuration + reservedDuration >= targetDurationMs - targetToleranceMs &&
       remainingRequired().length === 0
     ) {
       break;
@@ -652,7 +654,7 @@ export function draftSetPlan(
   let entries = rebuildEntries(selected);
   let duration = planDurationMs(entries, timingPlan);
   const trimOvershoot = () => {
-    while (duration > targetDurationMs + DURATION_TOLERANCE_MS && selected.length > 2) {
+    while (duration > targetDurationMs + targetToleranceMs && selected.length > 2) {
       const dropIndex = selected.findLastIndex(
         (track, index) =>
           index > 0 &&
@@ -677,7 +679,7 @@ export function draftSetPlan(
     }
   };
   trimOvershoot();
-  if (duration + DURATION_TOLERANCE_MS < targetDurationMs) {
+  if (duration + targetToleranceMs < targetDurationMs) {
     const extras = pool.filter((track) => {
       if (used.has(track.id) || track.id === reservedEnd?.id) {
         return false;
@@ -711,7 +713,7 @@ export function draftSetPlan(
         ? selected.length - 1
         : selected.length;
     for (const extra of extras) {
-      if (duration + DURATION_TOLERANCE_MS >= targetDurationMs) {
+      if (duration + targetToleranceMs >= targetDurationMs) {
         break;
       }
       const trial = [...selected];
@@ -728,7 +730,7 @@ export function draftSetPlan(
       selected.splice(insertAt, 0, extra);
       entries = trialEntries;
       duration = planDurationMs(entries, timingPlan);
-      if (duration > targetDurationMs + DURATION_TOLERANCE_MS) {
+      if (duration > targetDurationMs + targetToleranceMs) {
         selected.splice(insertAt, 1);
         entries = rebuildEntries(selected);
         duration = planDurationMs(entries, timingPlan);
@@ -742,8 +744,8 @@ export function draftSetPlan(
     }
   }
   trimOvershoot();
-  const minDuration = targetDurationMs - DURATION_TOLERANCE_MS;
-  const maxDuration = targetDurationMs + DURATION_TOLERANCE_MS;
+  const minDuration = targetDurationMs - targetToleranceMs;
+  const maxDuration = targetDurationMs + targetToleranceMs;
   const requiredSatisfied = (tracks: Track[]) =>
     requiredIds.every((id) => tracks.some((track) => track.id === id)) &&
     [...compiled.successorOf].every(([id, row]) => {
@@ -873,8 +875,7 @@ export function draftSetPlan(
     }
   }
   const durationOffQuality =
-    duration + DURATION_QUALITY_WINDOW_MS < targetDurationMs ||
-    duration > targetDurationMs + DURATION_QUALITY_WINDOW_MS;
+    duration + qualityWindowMs < targetDurationMs || duration > targetDurationMs + qualityWindowMs;
   const partial = durationOffQuality || remainingRequired().length > 0 || partialReasons.length > 0;
 
   let chainRetry: PlanExplanation["chainRetry"];

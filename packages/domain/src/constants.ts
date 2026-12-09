@@ -40,6 +40,41 @@ export const MIN_PLAYABLE_DURATION_MS = 90_000;
 export const DURATION_TOLERANCE_MS = 90_000;
 export const DURATION_QUALITY_WINDOW_MS = 5 * 60 * 1000;
 
+/** W4.5 (Decision D1): duration target tolerance scaled to the requested
+ * mix length — 30 s for 15 min, 45 s for 30 min, 90 s for an hour. */
+export function durationToleranceMs(targetDurationMs: number): number {
+  return Math.max(30_000, Math.min(DURATION_TOLERANCE_MS, Math.round(targetDurationMs * 0.025)));
+}
+
+/** W4.5 (Decision D1): quality readiness window scaled to the requested
+ * mix length — 75 s for 15 min, 150 s for 30 min, 300 s for an hour. */
+export function durationQualityWindowMs(targetDurationMs: number): number {
+  return Math.max(60_000, Math.min(DURATION_QUALITY_WINDOW_MS, Math.round(targetDurationMs / 12)));
+}
+
+/** W4.4: named energy arc presets for CLI `--energy` and quick briefs. */
+export const ENERGY_ARC_PRESETS = {
+  steady: [
+    { atFraction: 0, targetEnergy: 6 },
+    { atFraction: 1, targetEnergy: 6 },
+  ],
+  build: [
+    { atFraction: 0, targetEnergy: 4 },
+    { atFraction: 1, targetEnergy: 9 },
+  ],
+  peak: [
+    { atFraction: 0, targetEnergy: 6 },
+    { atFraction: 0.65, targetEnergy: 9 },
+    { atFraction: 1, targetEnergy: 7 },
+  ],
+  wave: [
+    { atFraction: 0, targetEnergy: 4 },
+    { atFraction: 0.4, targetEnergy: 8 },
+    { atFraction: 0.7, targetEnergy: 5 },
+    { atFraction: 1, targetEnergy: 8 },
+  ],
+} as const;
+
 export function resolveTargetDurationMs(input: {
   targetDurationMs?: number;
   targetDurationMinutes?: number;

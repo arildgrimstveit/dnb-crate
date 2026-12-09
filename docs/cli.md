@@ -6,13 +6,15 @@ Config comes from `dnb-crate.config.json` (see `.env.example` and the README for
 
 ## First-mix workflow
 
-| Command                                                                                             | What it does                                                                   |
-| --------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------ |
-| `mix:preflight`                                                                                     | Check configured roots, output access, and native prerequisites                |
-| `mix:create --name N [--brief-json FILE \| --duration-min M --seed S] [--request-token T] [--wait]` | Preflight → scan → analyze → plan → render → verify, as one resumable workflow |
-| `mix:status --id UUID`                                                                              | Workflow stage, progress, issues, and final output references                  |
-| `mix:resume --id UUID [--wait]`                                                                     | Reuse completed work and continue a blocked/interrupted workflow               |
-| `mix:cancel --id UUID`                                                                              | Stop scheduling and cancel exclusively owned children                          |
+| Command                                                                                                                                        | What it does                                                                               |
+| ---------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------ |
+| `config:init --library DIR [--library DIR ...] [--output DIR] [--database FILE] [--force]`                                                     | Safely initialize `dnb-crate.config.json`, validate folder separation, and run preflight   |
+| `demo:create [--duration-min N] [--seed N]`                                                                                                    | Generate an isolated 8-track synthetic DnB demo crate under `<outputRoot>/demo` and mix it |
+| `mix:preflight`                                                                                                                                | Check Node 24+, DB/disk space, configured roots, output access, and native prerequisites   |
+| `mix:create --name N [--brief-json FILE \| --duration-min M --mood P --energy steady\|build\|peak\|wave --seed S] [--no-auto-repair] [--wait]` | Preflight → scan → analyze → plan → render → verify (with bounded auto-repair & summary)   |
+| `mix:status --id UUID`                                                                                                                         | Workflow stage, progress, issues, repairs, and final output references                     |
+| `mix:resume --id UUID [--wait]`                                                                                                                | Reuse completed work and continue a blocked/interrupted workflow                           |
+| `mix:cancel --id UUID`                                                                                                                         | Stop scheduling and cancel exclusively owned children                                      |
 
 ## Library and tracks
 

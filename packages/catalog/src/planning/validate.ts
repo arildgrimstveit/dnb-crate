@@ -1,6 +1,6 @@
 import {
   DEFAULT_ARTIST_REPEAT_SPACING,
-  DURATION_TOLERANCE_MS,
+  durationToleranceMs,
   MAX_BPM_JUMP,
   MAX_ENERGY_DEVIATION,
   MIN_PLAYABLE_DURATION_MS,
@@ -190,7 +190,8 @@ export function validateSetPlan(
 
   const durationMs = planDurationMs(plan.entries, plan);
   const durationDeltaMs = durationMs - plan.targetDurationMs;
-  if (Math.abs(durationDeltaMs) > DURATION_TOLERANCE_MS) {
+  const toleranceMs = durationToleranceMs(plan.targetDurationMs);
+  if (Math.abs(durationDeltaMs) > toleranceMs) {
     warnings.push({
       code: "DURATION_OFF_TARGET",
       message: `Plan duration ${durationMs}ms is ${durationDeltaMs}ms from target ${plan.targetDurationMs}ms`,

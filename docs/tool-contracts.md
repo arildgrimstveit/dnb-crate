@@ -241,7 +241,7 @@ Plus a short `text` content fallback. Source `filePath` is never included in `da
 
 ## First-mix workflows
 
-- `start_mix_workflow`: `{requestToken, brief}`. The brief uses `create_set_plan` fields and requires strict quality. Starts asynchronously and returns a persisted workflow. Reusing a token with a different brief fails.
+- `start_mix_workflow`: `{requestToken, brief, autoRepair?}`. The brief uses `create_set_plan` fields and requires strict quality. Starts asynchronously and returns a persisted workflow (`repairs[]` and `result.report` populated on completion). `autoRepair` defaults to `true` (bounded automatic repair for loudness continuity and stored-grid residuals, never altering user pins). Reusing a token with a different brief fails.
 - `get_mix_workflow`: `{id}`. Returns status/stage, stage-local progress, immutable brief, effective settings, dependency identities, candidate fingerprints, analysis IDs, plan ID, render attempt IDs, structured issues and final master/listen references. Errors: `MIX_WORKFLOW_NOT_FOUND`.
 - `resume_mix_workflow`: `{id}`. Reuses completed valid work and child jobs. Never silently replaces an existing plan. Errors: `MIX_WORKFLOW_NOT_FOUND`.
 - `cancel_mix_workflow`: `{id}`. Stops further scheduling and cancels exclusively owned children. Errors: `MIX_WORKFLOW_NOT_FOUND`.

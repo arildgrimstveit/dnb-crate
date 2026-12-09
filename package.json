@@ -11,6 +11,7 @@
   "scripts": {
     "cli": "tsx apps/cli/src/main.ts",
     "mcp": "tsx apps/mcp-server/src/main.ts",
+    "setup:check": "tsx tools/scripts/setup-check.mts",
     "test": "vitest run",
     "test:watch": "vitest",
     "fix": "eslint . --fix && prettier --write .",

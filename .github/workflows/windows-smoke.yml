@@ -39,6 +39,17 @@ jobs:
         run: |
           ffmpeg -version
           ffprobe -version
+      - name: Run setup:check & config:init smoke (W4.3)
+        shell: pwsh
+        run: |
+          $lib = Join-Path $env:RUNNER_TEMP "smoke-lib"
+          $out = Join-Path $env:RUNNER_TEMP "smoke-out"
+          $db = Join-Path $env:RUNNER_TEMP "smoke-data\crate.sqlite"
+          $cfg = Join-Path $env:RUNNER_TEMP "smoke.config.json"
+          New-Item -ItemType Directory -Force -Path $lib | Out-Null
+          pnpm install --frozen-lockfile
+          pnpm cli config:init --library $lib --output $out --database $db --config $cfg --force
+          pnpm setup:check; exit 0
       - name: Typecheck, lint, format
         run: |
           pnpm install --frozen-lockfile

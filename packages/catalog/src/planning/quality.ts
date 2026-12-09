@@ -1,7 +1,7 @@
 import {
   DEFAULT_ARTIST_REPEAT_SPACING,
-  DURATION_QUALITY_WINDOW_MS,
   RENDER_CHECK_RESIDUAL_FAIL_MS,
+  durationQualityWindowMs,
   harmonicClass,
   harmonicRelation,
   normalizePersonName,
@@ -322,7 +322,8 @@ export function reportSetPlanQuality(input: ReportSetPlanQualityInput): PlanQual
 
   const durationMs = input.validation.diagnostics.durationMs;
   const durationDeltaMs = input.validation.diagnostics.durationDeltaMs;
-  const durationPartial = Math.abs(durationDeltaMs) > DURATION_QUALITY_WINDOW_MS;
+  const durationPartial =
+    Math.abs(durationDeltaMs) > durationQualityWindowMs(input.plan.targetDurationMs);
   const partialReasons = [...(input.partialReasons ?? [])];
   if (durationPartial && !partialReasons.includes("DURATION")) {
     partialReasons.push("DURATION");

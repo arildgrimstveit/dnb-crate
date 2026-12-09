@@ -52,7 +52,7 @@ Those words become structured fields:
 
 A new mix will not reuse old pairings unless you ask. Tracks keep their own tempo and meet in the overlap; the planner skips unexplained risky keys and unexplained fades.
 
-Ready to render means the plan is valid, quality checks pass, and duration is within **5 minutes** of the request. The planner still aims within **90 s**. Analysis is advisory. Provenance is **manual > published > analyzed > tag**. The model must not invent BPM, key, energy, or cues.
+Ready to render means the plan is valid, quality checks pass, and duration sits within the scaled readiness window (**75 s** for 15 min, **150 s** for 30 min, **5 min** for an hour); the planner aims within **30 s / 45 s / 90 s** respectively (`durationToleranceMs` / `durationQualityWindowMs`). Analysis is advisory. Provenance is **manual > published > analyzed > tag**. The model must not invent BPM, key, energy, or cues.
 
 ### CLI
 
@@ -79,20 +79,21 @@ pnpm cli plan:create --name "Named closer" --duration-min 60 --end-query "title 
 
 ```bash
 pnpm install
-copy dnb-crate.config.example.json dnb-crate.config.json
+pnpm setup:check
+pnpm cli config:init --library "/path/to/your/dnb" --output ./output
 ```
 
-Set `libraryRoots` to your music folder and `outputRoot` to a directory **outside** that folder. Config and `data/` are gitignored. Environment variables: `.env.example`.
+`config:init` validates that your music folder exists, ensures `outputRoot` and `databasePath` stay outside `libraryRoots`, writes `dnb-crate.config.json` (refusing to overwrite without `--force`), and runs preflight. Config and `data/` are gitignored. Environment variables: `.env.example`. To verify the full pipeline on a tiny isolated synthetic crate without using your own library, run `pnpm cli demo:create`.
 
 Keep the default `supportedExtensions` to include all supported inputs. If an existing config has an explicit extension list, add `.ogg`, `.oga`, and `.opus`, or remove `supportedExtensions` to use the defaults. Restart the app after changing config, then scan again to import previously skipped files. Ogg support is for Vorbis and Opus audio; video (`.ogv`) and Speex are outside the supported input set. Use `pnpm cli mix:create --name "First mix" --duration-min 60 --wait` to scan and prepare the folder automatically. The individual commands below remain available. Scanning reports malformed or unreadable files and continues with readable files. If a file fails, check that it plays locally and that the app can read it; replace or re-export damaged files. Changing the filename extension does not convert audio. DRM-protected downloads cannot be used. If non-WAV analysis reports missing FFmpeg, install FFmpeg/ffprobe or set `ffmpegPath`/`ffprobePath` in the config.
 
 ## Typical flow
 
 ```bash
-pnpm cli mix:create --name "First mix" --duration-min 60 --seed 1 --wait
+pnpm cli mix:create --name "First mix" --duration-min 30 --mood liquid --energy build --seed 1 --wait
 ```
 
-That preflights, scans, analyzes rhythm and keys, plans, renders, and checks the master/listen files. Use `--brief-json` for moods, arc, descriptors, and genres. Migrations run on open.
+That preflights, scans, analyzes rhythm and keys, plans, renders, verifies (with bounded automatic repair if a join fails), and prints the listen path and tracklist summary to stderr. Use `--brief-json` for full custom descriptors and genres. Migrations run on open.
 
 JSON goes to stdout. Diagnostics go to stderr.
 
