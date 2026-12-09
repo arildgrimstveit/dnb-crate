@@ -205,6 +205,8 @@ export type PlanExplanation = {
    *  rankings below describe the pre-edit selection, and the changed joins
    *  were replanned — treat the rationale as stale until the next full plan. */
   edited?: { at: string; changedJoins: string[] };
+  /** W3.2: source plan id when this plan was cloned by automatic join repair. */
+  repairedFromPlanId?: string;
   variety?: {
     referencePlanIds: string[];
     strength: number;

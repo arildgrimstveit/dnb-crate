@@ -547,6 +547,7 @@ export const planExplanationSchema = z.object({
       changedJoins: z.array(z.string()),
     })
     .optional(),
+  repairedFromPlanId: z.string().uuid().optional(),
   seed: z.number(),
   selected: z.array(
     z.object({

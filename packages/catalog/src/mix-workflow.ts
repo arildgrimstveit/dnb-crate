@@ -3,6 +3,8 @@ import { stat } from "node:fs/promises";
 import {
   APP_VERSION,
   DomainError,
+  RENDER_CHECK_RESIDUAL_FAIL_MS,
+  REPAIR_MAX_FULL_RENDERS,
   resolveCanonicalKeyConfidence,
   DEFAULT_LOUDNESS_TARGET_LUFS,
   DEFAULT_TRUE_PEAK_CEILING_DB,
@@ -14,6 +16,8 @@ import {
   type CreateSetPlanInput,
   type CreateSetPlanResult,
 } from "@dnb-crate/domain";
+import { attemptWorkflowResidualRepair } from "./planning/join-repair.ts";
+import { buildFinalMixReport } from "./render/mix-report.ts";
 import type { CatalogService } from "./service.ts";
 import type { TrackRepository } from "./repository.ts";
 import type { AnalysisRepository } from "./analysis-repository.ts";
@@ -67,7 +71,11 @@ export class MixWorkflowCoordinator {
     this.bpmMin = config.analysis?.bpmMin ?? null;
     this.bpmMax = config.analysis?.bpmMax ?? null;
   }
-  start(input: { brief: CreateSetPlanInput; requestToken: string }): MixWorkflow {
+  start(input: {
+    brief: CreateSetPlanInput;
+    requestToken: string;
+    autoRepair?: boolean;
+  }): MixWorkflow {
     return this.repository.start(input, this.settingsIdentity, this.effectiveSettings);
   }
   get(id: string): MixWorkflow {
@@ -615,9 +623,44 @@ export class MixWorkflowCoordinator {
       // Budget: two extra renders per workflow. Never retries identical
       // gains, never widens limits, rolls back rejected mutations, and
       // persists every attempt on the row for idempotent resume.
+      const autoRepairEnabled = row.autoRepair !== false;
+      const residualBlocked = check.joins.filter(
+        (join) =>
+          (join.template === "phrase_mix" || join.template === "bass_swap") &&
+          join.evidenceSource === "frozen-manifest" &&
+          join.storedGridResidualMs != null &&
+          Math.abs(join.storedGridResidualMs) > RENDER_CHECK_RESIDUAL_FAIL_MS,
+      );
+      const onlyResidualFailure =
+        !verified &&
+        residualBlocked.length > 0 &&
+        levelBlocked.length === 0 &&
+        check.interiorSilence.length === 0 &&
+        !check.joins.some((join) => join.windowInSilence) &&
+        check.durationStatus !== "fail";
+      // W3.3: automatic repair for STORED_GRID_RESIDUAL (Decision D4: on by
+      // default, max REPAIR_MAX_FULL_RENDERS extra renders, never alters pins).
+      if (
+        autoRepairEnabled &&
+        onlyResidualFailure &&
+        !this.stopped &&
+        this.get(row.id).status !== "cancelled"
+      ) {
+        const scheduled = await attemptWorkflowResidualRepair(
+          this.service,
+          row,
+          residualBlocked,
+          REPAIR_MAX_FULL_RENDERS,
+        );
+        if (scheduled) {
+          this.repository.save(row);
+          return;
+        }
+      }
       const repairAttempts = row.loudnessRepairs ?? [];
       const repairBudget = 2;
       if (
+        autoRepairEnabled &&
         !verified &&
         levelBlocked.length > 0 &&
         !hasNonLoudnessFailure &&
@@ -920,12 +963,37 @@ export class MixWorkflowCoordinator {
         ? ((await this.service.promoteVerifiedListen(row.renderJobId!)) ??
           job.listenRootRelativePath)
         : unverifiedListen(job.listenRootRelativePath);
+      const finalPlan = row.planId ? this.service.getSetPlan(row.planId) : null;
+      const finalManifest = this.renders.findById(row.renderJobId!)?.manifest ?? null;
+      const tracksById = new Map(
+        this.tracks.listAll().map((t) => [t.id, { artist: t.artist, title: t.title }]),
+      );
+      const repairRemedies = [
+        ...(row.repairs ?? []).map((r) => `${r.diagnosis}:${r.remedy}`),
+        ...(row.loudnessRepairs ?? []).map((r) => `LOUDNESS:${r.outcome}`),
+      ];
+      const report = buildFinalMixReport({
+        plan: finalPlan,
+        manifest: finalManifest,
+        check,
+        tracksById,
+        master: job.outputRootRelativePath,
+        listen: finalListen,
+        repairRemedies,
+      });
+      if (verified && (row.repairs?.length ?? 0) > 0) {
+        const last = row.repairs![row.repairs!.length - 1];
+        if (last && last.outcome === "re-render-scheduled") {
+          last.outcome = "verified";
+        }
+      }
       row.result = {
         verified,
         master: job.outputRootRelativePath,
         listen: finalListen,
-        trackCount: this.service.getSetPlan(row.planId!).entries.length,
+        trackCount: finalPlan?.entries.length ?? 0,
         durationMs: check.durationMs,
+        report,
       };
       row.status = verified ? "succeeded" : "failed";
       if (!verified) {

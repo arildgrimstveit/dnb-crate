@@ -3,10 +3,27 @@ import { createSetPlanInputSchema, DomainError, type CreateSetPlanInput } from "
 import type { SqliteDatabase } from "./db.ts";
 
 import type { MixIssue } from "./preflight.ts";
+import type { FinalMixReport } from "./render/mix-report.ts";
+
+export type WorkflowRepairAttempt = {
+  attempt: number;
+  at: string;
+  diagnosis: "STORED_GRID_RESIDUAL" | "LOUDNESS_CONTINUITY";
+  joinOrders: number[];
+  remedy: string;
+  sourcePlanId: string;
+  repairedPlanId: string | null;
+  renderJobId: string | null;
+  predictedResidualsMs?: Record<string, number | null>;
+  measuredResidualsMs?: Record<string, number | null>;
+  outcome: string;
+};
 
 export type MixWorkflow = {
   id: string;
   brief: CreateSetPlanInput;
+  /** W3.3 (Decision D4): automatic repair defaults to true. */
+  autoRepair?: boolean;
   status: "queued" | "running" | "blocked" | "succeeded" | "failed" | "cancelled";
   stage: "preflight" | "scan" | "analysis" | "plan" | "validate" | "render" | "check";
   completedStages: string[];
@@ -28,7 +45,10 @@ export type MixWorkflow = {
     listen: string | null;
     trackCount: number;
     durationMs: number;
+    report?: FinalMixReport;
   } | null;
+  /** W3.3: idempotent join-repair attempts (residual / unified repair). */
+  repairs?: WorkflowRepairAttempt[];
   /** L06: bounded loudness-repair attempts, persisted for idempotent
    * resume and benchmark accounting. Absent on rows written before the
    * repair system existed. */
@@ -58,7 +78,7 @@ export class MixWorkflowRepository {
   constructor(readonly db: SqliteDatabase) {}
 
   start(
-    input: { brief: CreateSetPlanInput; requestToken: string },
+    input: { brief: CreateSetPlanInput; requestToken: string; autoRepair?: boolean },
     settingsIdentity: string,
     effectiveSettings: MixWorkflow["effectiveSettings"] = {},
   ): MixWorkflow {
@@ -96,6 +116,7 @@ export class MixWorkflowRepository {
       const row: MixWorkflow = {
         id: crypto.randomUUID(),
         brief: { ...brief, seed: brief.seed ?? 1, qualityPolicy: "strict" },
+        ...(input.autoRepair === false ? { autoRepair: false } : {}),
         status: "queued",
         stage: "preflight",
         completedStages: [],

@@ -230,6 +230,12 @@ export type CatalogRuntime = ReturnType<typeof createCatalogRuntime>;
 export type { RenderCheckResult, RenderCheckJoin } from "./render/coordinator.ts";
 export { diagnoseOverlapAudio, diagnoseRenderedMix } from "./render/audio-diagnostics.ts";
 export {
+  buildFinalMixReport,
+  formatFinalMixReportText,
+  type FinalMixReport,
+} from "./render/mix-report.ts";
+export { proposeJoinRepair, type JoinRepairProposal } from "./planning/join-repair.ts";
+export {
   evaluateDurationError,
   freezeJoinEvidence,
   fullRenderDurationFailure,

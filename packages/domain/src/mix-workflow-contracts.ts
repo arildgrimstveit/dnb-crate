@@ -3,6 +3,9 @@ import { createSetPlanInputSchema } from "./contracts.ts";
 export const startMixWorkflowInputSchema = z.object({
   brief: createSetPlanInputSchema,
   requestToken: z.string().trim().min(1).max(200),
+  /** W3.3 (Decision D4): automatic repair is on by default for workflows;
+   * pass `false` to disable automatic re-resolution on verification failures. */
+  autoRepair: z.boolean().optional(),
 });
 export const mixWorkflowIdInputSchema = z.object({ id: z.string().uuid() });
 export const mixIssueSchema = z.object({
@@ -20,9 +23,60 @@ export const preflightDataSchema = z.object({
   ready: z.boolean(),
   issues: z.array(mixIssueSchema),
 });
+export const workflowRepairAttemptSchema = z.object({
+  attempt: z.number().int().positive(),
+  at: z.string(),
+  diagnosis: z.enum(["STORED_GRID_RESIDUAL", "LOUDNESS_CONTINUITY"]),
+  joinOrders: z.array(z.number().int()),
+  remedy: z.string(),
+  sourcePlanId: z.string(),
+  repairedPlanId: z.string().nullable(),
+  renderJobId: z.string().nullable(),
+  predictedResidualsMs: z.record(z.string(), z.number().nullable()).optional(),
+  measuredResidualsMs: z.record(z.string(), z.number().nullable()).optional(),
+  outcome: z.string(),
+});
+
+export const finalMixReportSchema = z.object({
+  master: z.string().nullable(),
+  listen: z.string().nullable(),
+  tracklist: z.array(
+    z.object({
+      order: z.number().int().nonnegative(),
+      artist: z.string(),
+      title: z.string(),
+      startMs: z.number(),
+      endMs: z.number(),
+    }),
+  ),
+  checks: z.object({
+    hardGatesPassed: z.boolean(),
+    measurementPolicy: z.string(),
+    loudness: z.object({
+      pass: z.number().int().nonnegative(),
+      review: z.number().int().nonnegative(),
+      fail: z.number().int().nonnegative(),
+      unmeasured: z.number().int().nonnegative(),
+    }),
+    sourceDeckProbe: z.object({
+      mode: z.enum(["off", "fast", "full"]),
+      pass: z.number().int().nonnegative(),
+      review: z.number().int().nonnegative(),
+      fail: z.number().int().nonnegative(),
+      unmeasured: z.number().int().nonnegative(),
+    }),
+  }),
+  limitations: z.array(z.string()),
+  repairs: z.object({
+    totalAttempts: z.number().int().nonnegative(),
+    remedies: z.array(z.string()),
+  }),
+});
+
 export const mixWorkflowDataSchema = z.object({
   id: z.string().uuid(),
   brief: createSetPlanInputSchema,
+  autoRepair: z.boolean().optional(),
   status: z.enum(["queued", "running", "blocked", "succeeded", "failed", "cancelled"]),
   stage: z.enum(["preflight", "scan", "analysis", "plan", "validate", "render", "check"]),
   completedStages: z.array(z.string()),
@@ -45,8 +99,10 @@ export const mixWorkflowDataSchema = z.object({
       listen: z.string().nullable(),
       trackCount: z.number(),
       durationMs: z.number(),
+      report: finalMixReportSchema.optional(),
     })
     .nullable(),
+  repairs: z.array(workflowRepairAttemptSchema).optional(),
   loudnessRepairs: z
     .array(
       z.object({

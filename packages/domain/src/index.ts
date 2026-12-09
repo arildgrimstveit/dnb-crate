@@ -22,6 +22,9 @@ export {
   MIN_PLAYABLE_DURATION_MS,
   DURATION_TOLERANCE_MS,
   DURATION_QUALITY_WINDOW_MS,
+  ENERGY_ARC_PRESETS,
+  durationToleranceMs,
+  durationQualityWindowMs,
   resolveTargetDurationMs,
   DEFAULT_ARTIST_REPEAT_SPACING,
   MAX_BPM_JUMP,
@@ -291,6 +294,7 @@ export { clamp, finiteNumber } from "./num.ts";
 export { transitionTypeSchema } from "./transition-type.ts";
 export { interpolateEnergy, scoreCandidate, hashSeed, type ScoreContext } from "./compatibility.ts";
 export {
+  MOOD_PRESETS,
   moodPresetFor,
   resolveDescriptorFilters,
   type DescriptorFilters,
@@ -391,6 +395,15 @@ export {
   type DownbeatAlignment,
 } from "./alignment.ts";
 export { beatsInWindow, storedGridFromEvidence, storedGridResidualMs } from "./residual.ts";
+export {
+  REPAIR_MAX_ALTERNATIVES_PER_JOIN,
+  REPAIR_MAX_FULL_RENDERS,
+  isJoinPinned,
+  orderedRemediesFor,
+  type JoinPinCheck,
+  type RepairDiagnosisClass,
+  type RepairRemedyKind,
+} from "./repair-policy.ts";
 export {
   JOIN_RESOLUTION_POLICY_VERSION,
   type JoinInputs,
