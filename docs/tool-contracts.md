@@ -53,6 +53,11 @@ Plus a short `text` content fallback. Source `filePath` is never included in `da
 - Output: analysis job
 - Errors: `TRACK_NOT_FOUND`, `ANALYSIS_FAILED`, `INVALID_METADATA` when the selection resolves to zero tracks
 
+## `backfill_loudness_evidence`
+
+- Input: `{ trackIds?: UUID[] }` — omit `trackIds` to run a resumable loudness-only backfill across all readable tracks in the library (`track_loudness` curves; beat grids and keys are untouched).
+- Output: `{ policyVersion, considered, measured, reused, failed }`
+
 ## `get_analysis_status`
 
 - Input: `{ analysisJobId? }`
@@ -156,7 +161,8 @@ Plus a short `text` content fallback. Source `filePath` is never included in `da
 
 ## `update_set_plan`
 
-- One of: `name`, `replaceTrack`, `setTrim`, `setTransition`, `setPlaybackRate`, `applyTransition`, `moveEntry`
+- One of: `name`, `replaceTrack`, `setTrim`, `setTransition`, `setPlaybackRate`, `setGain`, `clearGain`, `applyTransition`, `moveEntry`
+- `setGain` pins an entry's `gainDb` within `[−6, +3] dB` (`gainSource: "pinned"`, bound to `trackId`), reporting peak or neighbor-step conflicts as warnings rather than silently clamping. `clearGain` removes the pin so gains re-derive cleanly.
 - Rebuilds timeline; rejects structurally invalid edits with `INVALID_SET_PLAN`
 - `applyTransition` keeps `outgoing.sourceStartMs = min(existing, proposal)` so a phrase-length proposal does not collapse the playable window below 90 s. `incoming.sourceEndMs` is only written when the incoming entry is last (no `transitionToNext`).
 - Analysis rows include `gridSource` (`analyzed` | `reference` | `anchor`, plus leftover `sidecar` reads) and optional `descriptors.audioStartMs` / `audioEndMs`. Reference grids never change canonical BPM/key.

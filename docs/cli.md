@@ -25,17 +25,18 @@ Config comes from `dnb-crate.config.json` (see `.env.example` and the README for
 
 ## Analysis
 
-| Command                                                                                           | What it does                                                              |
-| ------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------- |
-| `analysis:start --track-id UUID [--wait]`                                                         | Analyze specific tracks (DSP + key stage)                                 |
-| `analysis:run --scope stale\|unanalyzed\|all\|planningReady [--wait] [--timeout-min N]`           | Analyze a whole scope; `stale` re-runs old-analyzer rows and missing keys |
-| `analysis:status [--id UUID]`                                                                     | List or inspect analysis jobs (including per-track key stages)            |
-| `analysis:get --track-id UUID`                                                                    | Grid, key, sections, cues, descriptors for one track                      |
-| `analysis:compare --track-id UUID`                                                                | Per-engine BPM/key comparison                                             |
-| `analysis:report`                                                                                 | Whole-library analysis report (engine versions, BPM agreement, keys)      |
-| `analysis:gate [--previews]`                                                                      | Analyze all published/manual-BPM tracks, then verify the report           |
-| `analysis:cue-preview --track-id UUID [--cue drop]`                                               | Render a short WAV around a cue point                                     |
-| `analysis:select-evidence --track-id UUID [--rhythm E] [--structure E] [--key E] [--reason TEXT]` | Pin which stored evidence rows planning/rendering use                     |
+| Command                                                                                           | What it does                                                                     |
+| ------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------- |
+| `analysis:start --track-id UUID [--wait]`                                                         | Analyze specific tracks (DSP + key stage)                                        |
+| `analysis:run --scope stale\|unanalyzed\|all\|planningReady [--wait] [--timeout-min N]`           | Analyze a whole scope; `stale` re-runs old-analyzer rows and missing keys        |
+| `analysis:loudness [--track-id UUID]`                                                             | Resumable loudness-only backfill (`track_loudness` series, grids/keys untouched) |
+| `analysis:status [--id UUID]`                                                                     | List or inspect analysis jobs (including per-track key stages)                   |
+| `analysis:get --track-id UUID`                                                                    | Grid, key, sections, cues, descriptors for one track                             |
+| `analysis:compare --track-id UUID`                                                                | Per-engine BPM/key comparison                                                    |
+| `analysis:report`                                                                                 | Whole-library analysis report (engine versions, BPM agreement, keys)             |
+| `analysis:gate [--previews]`                                                                      | Analyze all published/manual-BPM tracks, then verify the report                  |
+| `analysis:cue-preview --track-id UUID [--cue drop]`                                               | Render a short WAV around a cue point                                            |
+| `analysis:select-evidence --track-id UUID [--rhythm E] [--structure E] [--key E] [--reason TEXT]` | Pin which stored evidence rows planning/rendering use                            |
 
 ## Enrichment (disabled by default)
 

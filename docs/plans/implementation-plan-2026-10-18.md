@@ -7,6 +7,13 @@
 > roadmap's per-item requirements and its "Instructions for the implementation agent" still apply
 > wherever this plan is silent. Writing this plan changed no code.
 
+> **19 October loudness priority update:** the listening session exposed a measured 6.5 LU
+> drop that passed verification, and a 4.5 LU rise elsewhere. The
+> [loudness investigation and handoff](loudness-continuity-investigation-2026-10-19.md)
+> is authoritative for P0.1-P0.5 and W5.1-W5.3 where they conflict. Its L00-L06 delivery
+> work, automated L07 corpus, and Stage 0 hardening (P0.4/P0.6 + L01-L06 contract/workflow
+> fixes) are now implemented on `main`; owner listening verdicts and Workstreams 1-4 remain next.
+
 ## Goal
 
 The review scored recent engineering 8/10 and direction 8/10, but evidence for the full promise
@@ -34,6 +41,16 @@ Phase 0 fixes six small defects first, because they would distort the benchmark.
   diagnosed in [known-failure-diagnostics-2026-10-12.json](../../tools/reports/known-failure-diagnostics-2026-10-12.json)).
 - In some agent shells `pnpm` is not on `PATH`. Use `corepack pnpm …` or the binaries in
   `node_modules/.bin/`, as was done for this baseline.
+
+### Listening benchmark already rendered (do not regenerate)
+
+Rendered on this HEAD before implementation, so later policy changes have something to hear
+against. Brief: `output/briefs/benchmark-2026-10-18.json` (15 minutes, seed `20261018`, peak-time,
+`minRating: 2`, history off, exploration 0). Plan `7f50a4f3-a106-47ea-81f4-660c8e6ca74a`. Render job
+`5d46efd9-466e-4c27-87d3-1cb0bf4e1c29`. Listen copy
+`output/renders/benchmark-2026-10-18.flac` (16:11, duration error 0). `render:check` passed: all
+five joins `phrase_mix` with stored-grid residual 0 ms, planned level steps 1.3–4.0 LU. Source-deck
+probe: 3 pass, 2 unmeasured (advisory). Predicted residuals before render were also 0 ms.
 
 ## Ground rules for every task
 
@@ -163,8 +180,9 @@ different inputs. Frozen render evidence has `integratedLufs` but no body value
 - Export the gain-input rule (body first, integrated fallback) from one place and use it in both
   planner and checker.
 - Manifest join rows gain `outgoingLevelLufs`, `incomingLevelLufs` and `levelInput`; keep the
-  integrated fields for reference. The 5 LU gate uses the level fields; the measured `levelStepLu`
-  stays report-only. Old manifests fall back to integrated with `levelInput: "integrated-legacy"`.
+  integrated fields for reference. Follow L00/L05 in the 19 October loudness handoff for the
+  measured-output acceptance policy. A consistent predicted value alone cannot verify a mix;
+  missing local evidence is unmeasured, not a passing integrated fallback.
 - First extract the manifest join-row builder out of `coordinator.ts` (ground rule 6). Bump
   `RENDERER_VERSION`; preview identities roll once, as expected.
 
@@ -691,39 +709,27 @@ remedy order: window or overlap length, then treatment, then bounded gain, then 
 
 ## Workstream 5 — Loudness and vocals (Q04, Q06)
 
-### W5.1 Exact-window loudness — M
+### W5.1 Exact-window loudness — superseded by L02/L03
 
-- Use `windowShortTermLoudness(series, { startMs, endMs })` on each entry's actual native body
-  (between its join regions) and on each join's overlap regions (outgoing tail, incoming head).
-- Gains derive from the body-window value. The policy is unchanged (body first), with the fallback
-  chain window, then series median, then integrated; step down when window coverage is below 0.5.
-- Recompute whenever windows move: in every `buildEntries` pass, every W2.3 candidate and every W3
-  repair.
-- Record the level input in the contract (window bounds, series identity, coverage), and have the
-  render check read that same value, replacing the interim rule from P0.3.
-- Series load lazily and are cached per planning run (P0.4).
-- **Tests:** a synthetic series with a quiet intro and outro gives a window gain different from the
-  series median; moving a window changes the gain; the coverage fallback works.
-- **Measure:** the planned level-step distribution before and after. Expect small changes (the
-  owner's A/B found a median 0.6 LU difference between whole-track and body loudness). Audition
-  only if a join's gain moves by more than 2 dB.
+Implement the [19 October loudness handoff](loudness-continuity-investigation-2026-10-19.md).
+The catalog had zero stored curves for 642 tracks. Missing-series backfill, valid frame timing,
+honest coverage and shared resolved windows are prerequisites. Whole-track fallback is useful
+for ranking but cannot establish local loudness acceptance.
 
-### W5.2 Rendered level trajectories — S–M, report only
+### W5.2 Rendered level trajectories — superseded by L00/L05
 
-- `render:check` reports per join: the master's short-term loudness from 8 bars before to 8 bars
-  after the overlap, the largest dip or jump relative to the neighbors, per-segment true-peak
-  margin, and each track's body dynamics (the P10–P90 short-term spread).
-- Report only, with no new gate. The 5 LU planned-step gate stays, on consistent inputs. Do not
-  reintroduce a threshold gate.
-- **Tests:** a synthetic render with an engineered −6 LU dip at a join is reported, and the gates
-  are unchanged.
+Measured output must gate automatic verification. The prior report-only policy accepted the
+owner's 6.5 LU drop and a 4.5 LU rise. L05 specifies endpoint, overlap and incoming-body checks,
+unknown handling, listen/master verification and publication after checks. Initial proposed
+target: aim within 1 LU; automatic verification requires at most 2 LU in either direction,
+subject to the documented calibration and explicit dynamics policy.
 
-### W5.3 Joint solver for outliers only — S, after W1 has outlier fixtures
+### W5.3 Joint solver — superseded by L04
 
-- Keep `solveSetGains` separate. An opt-in `gainPolicy: "solver-outliers"` applies it only to
-  entries whose body and integrated loudness differ by more than 2 LU (the candidate trigger from
-  the 13 October verdict). Validate on synthetic quiet-intro masters and with an owner audition
-  before any default change.
+Solve connected join constraints after placement and edits, respecting pins and headroom.
+Do not enable the existing helper unchanged: its candidate references miss feasible headroom
+boundaries. A body/integrated outlier trigger also misses this incident's failure mechanism.
+L04 supplies the counterexample, deterministic solver requirements and neighboring-join tests.
 
 ### W5.4 Vocal activity stage — research with a go/no-go, last
 

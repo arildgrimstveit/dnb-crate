@@ -504,3 +504,10 @@ next to dynamic material). Candidate trigger: body-vs-integrated
 disagreement > 2 LU, to be validated on corpus fixtures of that class.
 The storage (track_loudness) and reader/solver remain the foundation for
 that trigger and for Q12 recovery.
+
+> **Superseded (18–19 October 2026):** The owner flipped derived gains to
+> prefer section short-term loudness whenever a fresh series exists
+> (`dee3ff8`), and the 19 October incident investigation (`L00–L06`) adopted
+> the connected sequence gain solver (`solveSequenceGains`) plus measured
+> output-curve verification (`output-curve-v1`, 2 LU budget) as default
+> planning and verification behavior.

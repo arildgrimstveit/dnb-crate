@@ -16,6 +16,7 @@ Commands:
   track:search [--query TEXT] [--artist TEXT] [--limit N]
   analysis:start --track-id UUID [--wait]
   analysis:run --scope stale|unanalyzed|all|planningReady [--wait] [--timeout-min N]
+  analysis:loudness [--track-id UUID]
   enrich:run --scope unmatched|all|ids [--dry-run] [--limit N] [--wait] [--timeout-min N]
   enrich:status [--id UUID]
   enrich:report

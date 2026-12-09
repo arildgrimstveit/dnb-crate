@@ -12,10 +12,10 @@ An MCP host (Cursor, Codex, MCP Inspector) talks to a stdio server. The same ser
 
 Read in this order:
 
-1. [Folder to first mix](docs/first-mix.md) — prerequisites (Node, FFmpeg, and the standalone Rubber Band R3 CLI — bundled with the repo — which the default tempo-matching policy requires; KeyFinder optional), config/data locations, and the first end-to-end mix. `mix:preflight` verifies all of this before any expensive work.
+1. [Folder to first mix](docs/first-mix.md) — prerequisites (Node, FFmpeg, and standalone Rubber Band R3 CLI — required by default for join-only timing v2, discovered on `PATH`, under `tools/rubberband-cli/`, or via `rubberbandPath` / `DNB_CRATE_RUBBERBAND_PATH`; KeyFinder optional), config/data locations, and the first end-to-end mix. `mix:preflight` verifies all of this before any expensive work.
 2. [Architecture](docs/architecture.md) — packages, data flow, where things live.
 3. [CLI reference](docs/cli.md) — every command, including worker ownership (`--wait` runs work in-process; without it a live worker must exist).
-4. The **active backlog**: [repository review and quality roadmap, 12 October 2026](docs/plans/quality-roadmap-2026-10-12.md) — the architecture review, reconciled implementation status, and Q01–Q12 handoff for reliable automatic joins, consistent loudness, vocal awareness and easier setup. Earlier reviews and the commit ledger under `docs/plans/` are historical snapshots.
+4. The **active plan**: [implementation plan, 18 October 2026](docs/plans/implementation-plan-2026-10-18.md) alongside its [19 October loudness-continuity addendum](docs/plans/loudness-continuity-investigation-2026-10-19.md) (authoritative for loudness; L00–L06 and the automated L07 corpus are implemented, with W1–W4 and owner listening evaluation next). Earlier reviews, the 12 October quality roadmap, and the commit ledger under `docs/plans/` are historical snapshots.
 
 Musical policy (template thresholds, triggers, pin overrides) lives in [mixing.md](docs/mixing.md); [scoring.md](docs/scoring.md) explains scoring and refers there. Verification semantics (stored-grid gate, source-deck probes, mix-quality scan, listening approval) live in [rendering.md](docs/rendering.md). Known limits: audio-verifier findings are advisory; safe-test commands are in each package's `package.json` scripts (`pnpm test`, `typecheck`, `lint`, `fix`).
 
@@ -72,7 +72,7 @@ pnpm cli plan:create --name "Named closer" --duration-min 60 --end-query "title 
 - [pnpm](https://pnpm.io/) 11+
 - A folder of audio you own (`.wav`, `.flac`, `.mp3`, `.m4a`, `.ogg`, `.oga`, `.opus`, `.aiff`, `.aif`)
 - FFmpeg and ffprobe on `PATH` (see `docs/rendering.md`)
-- Optional: Rubber Band 4 CLI under `tools/rubberband-cli/` for join-only R3 stretch
+- Standalone Rubber Band 3+ CLI (`rubberband` / `rubberband-r3` on `PATH`, under `tools/rubberband-cli/`, or set via `rubberbandPath` / `DNB_CRATE_RUBBERBAND_PATH`) — required by default for join-only R3 stretch
 - KeyFinder CLI for automatic musical keys, under `tools/keyfinder-cli/`, on PATH, or configured with `keyfinderPath` (manual/published keys can be used without it)
 
 ## Setup
@@ -96,7 +96,7 @@ That preflights, scans, analyzes rhythm and keys, plans, renders, and checks the
 
 JSON goes to stdout. Diagnostics go to stderr.
 
-Individual stage commands remain available (`library:scan`, `analysis:run`, `plan:create`, `render:start`). The full command reference — all 41 commands with flags — lives in [docs/cli.md](docs/cli.md).
+Individual stage commands remain available (`library:scan`, `analysis:run`, `analysis:loudness`, `plan:create`, `render:start`). The full command reference lives in [docs/cli.md](docs/cli.md).
 
 ## MCP server (stdio)
 
