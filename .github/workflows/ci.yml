@@ -74,6 +74,6 @@ jobs:
         with:
           name: audio-corpus-reports
           path: |
-            tools/reports/audio-regression-*.json
-            tools/reports/processed-deck-*.json
-            tools/reports/loudness-regression-corpus-*.json
+            output/reports/audio-regression-*.json
+            output/reports/processed-deck-*.json
+            output/reports/loudness-regression-corpus-*.json

@@ -14,7 +14,7 @@
  *     - incident-drop              3.2 dB gain step on a 3.3 LU local
  *                                  source difference = -6.5 LU (expect fail)
  *     - upward-jump                +4.5 LU rise (expect fail)
- *     - review-band                -2.5 LU residual drop (expect review)
+ *     - review-band                -3.5 LU residual drop (expect review)
  *     - blend-hole                 equal endpoints, deep mid-overlap hole
  *                                  (expect review)
  *     - compensated-intro-blast    quiet intro gain-matched, later body
@@ -37,12 +37,13 @@
  *
  * Usage: pnpm tsx tools/scripts/loudness-regression-corpus.mts [--json]
  * Requires ffmpeg on PATH. Writes a uniquely-stamped JSON report to
- * tools/reports/ (same-day reruns never overwrite). Exit code is
+ * output/reports/ (same-day reruns never overwrite). Exit code is
  * non-zero when any case misclassifies.
  */
 import { mkdir, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
+import { reportDirectory } from "./lib/report-output.mts";
 
 import {
   LOUDNESS_MEASUREMENT_POLICY_ID,
@@ -657,8 +658,7 @@ async function main(): Promise<void> {
     totalRuntimeMs: outcomes.reduce((sum, o) => sum + o.runtimeMs, 0),
   };
   const report = { summary, cases: outcomes };
-  const reportsDir = path.join(process.cwd(), "tools", "reports");
-  await mkdir(reportsDir, { recursive: true });
+  const reportsDir = await reportDirectory();
   const stamp = new Date().toISOString().replace(/[:.]/g, "-");
   const reportPath = path.join(reportsDir, `loudness-regression-corpus-${stamp}.json`);
   await writeFile(reportPath, `${JSON.stringify(report, null, 2)}\n`);

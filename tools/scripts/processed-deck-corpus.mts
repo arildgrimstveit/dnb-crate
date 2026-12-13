@@ -25,11 +25,12 @@
  * detection verdict.
  *
  * Usage: pnpm tsx tools/scripts/processed-deck-corpus.mts
- * Requires ffmpeg. Unique timestamped report to tools/reports/.
+ * Requires ffmpeg. Unique timestamped report to output/reports/.
  */
 import { mkdir, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
+import { reportDirectory } from "./lib/report-output.mts";
 
 import { resolveJoinInputs } from "../../packages/domain/src/index.ts";
 import { createCatalogRuntime } from "../../packages/catalog/src/index.ts";
@@ -289,7 +290,7 @@ async function runCase(spec: CaseSpec, harnessBiasMs: number): Promise<CaseResul
     // Kick-aligned for the INCOMING'S OWN tempo: 4 bars of ITS bpm puts a
     // downbeat exactly at the decode start (4 bars at 174 only aligns a
     // 174 BPM incoming - the unequal case measured its own fixture phase
-    // (+90 ms) before this correction; see beatmatching-followups).
+    // (+90 ms) before this correction; see tools/reports/beatmatching-calibration.md).
     const alignedInStart = Math.round(4 * ((60_000 / spec.incomingBpm) * 4));
     const inStartMs = alignedInStart + spec.incomingShiftMs;
     const inSourceEnd = Math.round(inRow.durationMs - 1500);
@@ -580,10 +581,7 @@ async function runCase(spec: CaseSpec, harnessBiasMs: number): Promise<CaseResul
 }
 
 const results: CaseResult[] = [];
-// Q07: explicitly enumerated known failures - recorded findings with named
-// follow-ups (beatmatching-followups.md). They do not fail the gate; any
-// OTHER escape/false-alarm/numeric failure does. Remove an entry when its
-// recorded follow-up lands.
+// Only explicitly documented exceptions may bypass the regression gate.
 const KNOWN_FAILURES: Record<string, string> = {};
 
 // Calibration: the aligned control's raw median IS the harness bias
@@ -602,11 +600,9 @@ if (calibration.medianOffsetMs == null || Math.abs(harnessBiasMs) > CALIBRATION_
     `CALIBRATION FAILED: aligned control measured ${calibration.medianOffsetMs ?? "nothing"} ` +
       `(bound ${CALIBRATION_BOUND_MS} ms); calibrated results would be meaningless`,
   );
-  const { writeFile: writeOut, mkdir: mkdirOut } = await import("node:fs/promises");
-  const reportDir = path.join(import.meta.dirname, "..", "reports");
-  await mkdirOut(reportDir, { recursive: true });
+  const reportDir = await reportDirectory();
   const failStamp = new Date().toISOString().replace(/[:.]/g, "-");
-  await writeOut(
+  await writeFile(
     path.join(reportDir, `processed-deck-${failStamp}.json`),
     JSON.stringify(
       {
@@ -702,15 +698,11 @@ const gate = {
   knownFailures: Object.fromEntries(knownHit.map((r) => [r.id, KNOWN_FAILURES[r.id]!])),
 };
 
-const { writeFile: writeOut, mkdir: mkdirOut } = await import("node:fs/promises");
-const reportDir = path.join(import.meta.dirname, "..", "reports");
-await mkdirOut(reportDir, { recursive: true });
+const reportDir = await reportDirectory();
 const stamp = new Date().toISOString().replace(/[:.]/g, "-");
-await writeOut(
-  path.join(reportDir, `processed-deck-${stamp}.json`),
-  JSON.stringify({ summary, gate, results }, null, 2),
-);
-console.log(`report: tools/reports/processed-deck-${stamp}.json`);
+const reportPath = path.join(reportDir, `processed-deck-${stamp}.json`);
+await writeFile(reportPath, JSON.stringify({ summary, gate, results }, null, 2));
+console.log(`report: ${reportPath}`);
 if (gate.exitCode !== 0) {
   console.error(`GATE FAILED (exit ${gate.exitCode}): ${gate.reasons.join("; ")}`);
 }

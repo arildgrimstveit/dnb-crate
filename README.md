@@ -15,7 +15,7 @@ Read in this order:
 1. [Folder to first mix](docs/first-mix.md) — prerequisites (Node, FFmpeg, and standalone Rubber Band R3 CLI — required by default for join-only timing v2, discovered on `PATH`, under `tools/rubberband-cli/`, or via `rubberbandPath` / `DNB_CRATE_RUBBERBAND_PATH`; KeyFinder optional), config/data locations, and the first end-to-end mix. `mix:preflight` verifies all of this before any expensive work.
 2. [Architecture](docs/architecture.md) — packages, data flow, where things live.
 3. [CLI reference](docs/cli.md) — every command, including worker ownership (`--wait` runs work in-process; without it a live worker must exist).
-4. The **active plan**: [implementation plan, 18 October 2026](docs/plans/implementation-plan-2026-10-18.md) alongside its [19 October loudness-continuity addendum](docs/plans/loudness-continuity-investigation-2026-10-19.md) (authoritative for loudness; L00–L06 and the automated L07 corpus are implemented, with W1–W4 and owner listening evaluation next). Earlier reviews, the 12 October quality roadmap, and the commit ledger under `docs/plans/` are historical snapshots.
+4. [Mix quality plan](docs/plans/plan.md) — what to try next and how to decide whether it helps. [Benchmarks](docs/benchmark.md) record the evidence.
 
 Musical policy (template thresholds, triggers, pin overrides) lives in [mixing.md](docs/mixing.md); [scoring.md](docs/scoring.md) explains scoring and refers there. Verification semantics (stored-grid gate, source-deck probes, mix-quality scan, listening approval) live in [rendering.md](docs/rendering.md). Known limits: audio-verifier findings are advisory; safe-test commands are in each package's `package.json` scripts (`pnpm test`, `typecheck`, `lint`, `fix`).
 
@@ -47,16 +47,16 @@ Those words become structured fields:
 | “start on X” / “close on Y”                  | `startTrackId` / `endTrackId`                                                                                                                                                   |
 | “keep the pretty ones” / “keep it danceable” | `descriptors`: `melodicness` / `danceability` / `energy` / `valence` / `acousticness` / `subBass` / `brightness`. Absolute `min`/`max` 0–1, or crate-relative `minPct`/`maxPct` |
 | include/exclude genres                       | `genres.include` / `genres.exclude`                                                                                                                                             |
-| “same mix again”                             | same brief + same `seed` (default 1)                                                                                                                                            |
+| “same mix again”                             | same brief and `replayFromPlanId` to reuse the seed and history under current policy and evidence                                                                               |
 | “try another one” / “a different take”       | change `seed`                                                                                                                                                                   |
 
-A new mix will not reuse old pairings unless you ask. Tracks keep their own tempo and meet in the overlap; the planner skips unexplained risky keys and unexplained fades.
+Fresh mixes favor different openers, recording families, pairs and artists. Even a verified short mix counts toward [rotation](docs/scoring.md#repeat-requests). Use a new request token for another take. A pairing can recur; exact recipe reuse requires a request. Tracks keep their own tempo outside overlaps. Strict plans favor aligned blends and require same, relative or adjacent same-mode keys unless a join has an explicit exception or verified recipe.
 
 Ready to render means the plan is valid, quality checks pass, and duration sits within the scaled readiness window (**75 s** for 15 min, **150 s** for 30 min, **5 min** for an hour); the planner aims within **30 s / 45 s / 90 s** respectively (`durationToleranceMs` / `durationQualityWindowMs`). Analysis is advisory. Provenance is **manual > published > analyzed > tag**. The model must not invent BPM, key, energy, or cues.
 
 ### CLI
 
-Same services, no host model. Duration and seed are flags. Moods, arc, descriptors, and genres need a brief JSON. Start from `docs/examples/liquid-hour.example.brief.json` or `docs/examples/peak-hour.example.brief.json`. Change duration, moods, descriptor floors, and seed. Do not copy title lists or exclude IDs from another library.
+Same services, no host model. `mix:create` accepts `--mood` and `--energy steady|build|peak|wave` alongside duration and seed. For custom arcs, descriptors and genres, start from `docs/examples/liquid-hour.example.brief.json` or `docs/examples/peak-hour.example.brief.json`. Do not copy title lists or exclude IDs from another library.
 
 ```bash
 pnpm cli plan:create --brief-json docs/examples/liquid-hour.example.brief.json
@@ -138,7 +138,7 @@ Tool contracts: `docs/tool-contracts.md`. Prompt: `build-dnb-set` (see **Ask for
 | ------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | **Catalog**  | Scan configured roots. Source files stay read-only.                                                                                                                                          |
 | **Analyzer** | `dnb-crate-dsp` measures BPM/grid, sections, and loudness. Advisory until confidence clears the floor. KeyFinder runs as an internal, separately tracked key stage during ordinary analysis. |
-| **Planner**  | Same catalog + brief + seed → same mix. Picks order and joins; does not write audio.                                                                                                         |
+| **Planner**  | Same catalog evidence, policy, history, brief and seed → same selection. Picks order and joins; does not write audio.                                                                        |
 | **Renderer** | Prints the plan: beatmatched overlaps, 3-band fades, −14 LUFS, 24-bit master + 16-bit listen FLAC.                                                                                           |
 
 Docs: [analysis](docs/analysis.md), [scoring](docs/scoring.md), [mixing](docs/mixing.md), [rendering](docs/rendering.md). Example briefs: `docs/examples/liquid-hour.example.brief.json`, `docs/examples/peak-hour.example.brief.json`.

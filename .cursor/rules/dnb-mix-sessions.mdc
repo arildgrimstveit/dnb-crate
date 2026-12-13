@@ -9,7 +9,7 @@ Hard-won from the October 2026 listening sessions. Full findings also live in `d
 
 ## Before planning — screen the pool
 
-- Screening is built in since 2026-10: the planning pool excludes unstable grids (`PLANNER_MIN_TEMPO_STABILITY = 0.6`, see `packages/domain/src/constants.ts`), grid-phase suspects (confidence-aware), and owner-rated-1 tracks. Manually exclude only for diagnosed cases not covered by those gates — read the constants from code, not from this file, so advice can't drift.
+- The planning pool screens unstable grids and grid-phase suspects when supply allows. The `unmixable` tag always excludes a track; set `minRating: 2` to exclude owner-rated-1 tracks from ordinary selection. See `packages/catalog/src/planning/pool.ts` and `packages/domain/src/constants.ts` for thresholds and pin precedence.
 - Prefer tracks with an early first drop (≤ ~110s) or 2+ drops. Single-late-drop tracks produce source-0 entries ("energy dies") or sub-90s bodies (render fails "no native body").
 - Structure queries: `track_sections` (type/start_ms), stability from the latest `dnb-crate-dsp` analysis row.
 

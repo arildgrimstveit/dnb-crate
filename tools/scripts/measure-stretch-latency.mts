@@ -32,8 +32,7 @@ const run = promisify(execFile);
  * Consequence: NO stretch engine explains the processed-deck corpus's
  * unequal-rate offset - the real cause was join placement (corpus fixture
  * phase + the renderer's file-boundary anchoring under rateRegionsVersion 2;
- * both fixed the same day - see beatmatching-followups). The atempo FALLBACK
- * still carries its -14 ms group delay uncompensated.
+ * both fixed the same day - see tools/reports/beatmatching-calibration.md).
  *
  * Self-contained: generates fixtures into a temp dir. Requires ffmpeg on
  * PATH. Usage: pnpm tsx tools/scripts/measure-stretch-latency.mts

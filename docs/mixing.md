@@ -12,18 +12,20 @@ Rules for new plans and renders. They apply to any local DnB folder. They are no
 
 ## Joins
 
-- Compare 16- and 32-bar windows on the actual source material. Prefer a 32-bar drop-anchored landing when the first drop is in the opening and the mix-in is not a dead intro. A late first drop (after 90 s) stays 16 unless that 32-bar prefix already has body. Do not auto-pick 8 bars when 16 or 32 is feasible.
+- Compare 32-, 16- and 8-bar windows on the actual source material. The drop-anchored search considers up to 16 candidates and aligns up to 12. Prefer 16/32 bars within the best feasibility tier; an 8-bar window can win when longer ones fail. A late first drop (after 90 s) needs enough body or a breakdown entry for 32 bars.
 - Onset-lock then tries ±1–8 beats (or whole bars when only bar energy exists). It keeps the incoming drop at overlap end and moves mix-out when a nearby slip makes the two drumlines lock. Beat profiles are anchored to bar 0 (bars are collected from the first downbeat) so a downbeat phase cannot inject a bogus slip, and only the sub-beat part of the downbeat snap is added on top — a whole-beat slip never discards it. Downbeat labels alone are not enough: a one-beat kick/snare swap still looks “on grid.”
-- Drop-anchored landing: incoming already running, first labeled drop at overlap end. A late first drop mixes in 16 bars before that drop.
+- Drop-anchored landing: incoming already running, first labeled drop at overlap end. Without a usable drop candidate the planner falls back to the standard phrase-window logic.
 - Complementary quiet-tail prefers 16-bar `lift`. Sequential and landing stay `sustain`.
 - Stretch is **join only** (Rubber Band R3 when present). Do not stretch whole tracks.
 - Conservative harmonic = same key, relative, or adjacent same-mode. Unknown is not compatible.
 
 ## Quality
 
-A plan is ready to render when it is structurally valid, quality checks pass, and duration is within **5 minutes** of the requested length. The planner still aims within **90 s**; the wider quality window is so a good last-track choice is not rejected for being a few minutes short or long. `plan:quality --id` prints the report. Request length with `targetDurationMinutes` or `targetDurationMs` (default **60 minutes** if omitted).
+A plan must be structurally valid, non-partial and pass quality. For 15/30/60 minutes, the planner aims within **30/45/90 seconds**; readiness allows **75/150/300 seconds**. `plan:quality --id` prints the report. Request length with `targetDurationMinutes` or `targetDurationMs` (default **60 minutes** if omitted).
 
-`requiredTransitions` can pin a pair if you ask for it. Fresh mixes should not pin historical pairs or recipes.
+Strict automatic selection checks accepted grids, key confidence ≥0.5, conservative harmony, aligned transitions, predicted residual (reject above 40 ms) and energy continuity. Local phase disagreement ranks a window down. Pair loudness estimates help choose the window; the planner checks the connected gain solution and recomputes overlap excursions on the placed windows. A predicted hole or swell more than 3 LU beyond the endpoint range blocks an ordinary aligned join. The [measured master](rendering.md#jobs) decides workflow verification. `plan:quality` is not a measurement of the rendered mix.
+
+`requiredTransitions` can pin a pair. A verified applied recipe or `allowQualityException` can explain a risky key or fade; simple adjacency does not. Neither guarantees output verification. Fresh mixes should not pin historical pairs or recipes.
 
 `qualityPolicy: "off"` is for fixtures and drafts only.
 
@@ -39,6 +41,6 @@ Confirmed by owner verdicts over two auditioned hours (one liquid, one peak):
 - **Never mix in over a drumless head.** When drop-anchored candidates fail (late first drop), the fallback can place mix-in at source 0 over an intro measuring ~0.01 energy — the owner hears "completely quiet when it comes in" every time. An incoming head energy floor (or falling back to a later drop) belongs in window selection.
 - **The gallop signature is a 32-bar phrase_mix between two busy break patterns.** Beat grids read 0 ms residual — the interleave is at the 16th-note level — and the owner hears galloping. Two confirmed cases both resolved with a 16-bar `bass_swap`. Drum coexistence through the overlap is the observable. **Listening guidance, not an automated rule:** automation swaps only on the decisive kick-placement conflict above (plus the structural gate, which crossfades instead); a merely low coexistence reading on an otherwise compatible pair is audition evidence, not a trigger — steer to `bass_swap` by ear or via `transition:compare`, not by blanket policy.
 - **Energy-death joins now fail strict quality.** An aligned join whose outgoing fade rides a dying tail while the drums never co-carry (`valleyBars > 3.5` with `coexistenceBars < 9`, thresholds from the audited good/bad boundary) reports `energyContinuityIssue`, fails checks with `JOIN_CONTINUITY`, and the selection gate rejects the chain before the track is chosen — verified end-to-end: the seed that produced valley 12.8 and 8.1 joins now plans those same tracks cleanly.
-- **Plan-time body check.** A drop-anchored window whose body is thinner than head + tail join regions only fails at render ("no native body"). The renderer's rule (body > incoming + outgoing join duration) is knowable at planning; single-late-drop tracks in short windows routinely violate it.
-- **Variant edits are duplicate recordings.** Radio and extended edits carry different `recording_key`s and both can be selected (Heartbeat Loud twice, four slots apart). Normalize edit variants (extended/version/radio/edit) into one recording family for variety and duplicate rejection.
+- **Plan-time body check (implemented).** If both joins consume the middle track, the timeline builder can retry the previous window. Quality reports `ENTRY_BODY` if there is still no native body.
+- **Variant edits (implemented in ordinary selection).** Radio and extended edits can carry different `recording_key`s. The picker also checks a normalized recording family to avoid playing both.
 - **Editing gotchas that cost debugging time.** `applyTransition` sets `incomingSourceEndMs` only on the last entry — trim middle entries with `setTrim`. Window edits through `updateSetPlan` automatically drop the pinned `downbeatOffsetMs`/`alignmentMode`/`alignmentPeriodMs`/`onsetLockBeats` parameters (and the entry builder no longer re-stamps `recipeVersion` on such joins), so the renderer re-derives alignment for the new window; only hand-written raw plan JSON has to strip them itself.

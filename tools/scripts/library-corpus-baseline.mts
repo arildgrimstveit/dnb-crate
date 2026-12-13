@@ -26,11 +26,12 @@
  * musical ground truth, recorded through the existing feedback tools.
  *
  * Usage: pnpm tsx tools/scripts/library-corpus-baseline.mts [plans=3] [minutes=15]
- * Writes tools/reports/library-baseline-<date>.json + .audition.md
+ * Writes output/reports/library-baseline-<date>.json + .audition.md
  */
 import { mkdir, stat, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
+import { reportDirectory } from "./lib/report-output.mts";
 import { createHash } from "node:crypto";
 
 import { loadConfig } from "../../packages/domain/src/index.ts";
@@ -443,8 +444,7 @@ async function main() {
       scratchOutputRoot: path.join(scratch, "output"),
     };
 
-    const reportDir = path.join(import.meta.dirname, "..", "reports");
-    await mkdir(reportDir, { recursive: true });
+    const reportDir = await reportDirectory();
     const stamp = new Date().toISOString().slice(0, 10);
     await writeFile(
       path.join(reportDir, `library-baseline-${stamp}.json`),
@@ -493,7 +493,7 @@ async function main() {
 
     console.log("Library corpus baseline");
     console.log(JSON.stringify(summary, null, 2));
-    console.log(`\nAudition guide + JSON written to tools/reports/`);
+    console.log(`\nAudition guide + JSON written to ${reportDir}`);
     console.log(`Scratch output (listen files): ${path.join(scratch, "output")}`);
   } finally {
     await runtime.close();

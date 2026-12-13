@@ -147,12 +147,13 @@ Plus a short `text` content fallback. Source `filePath` is never included in `da
 ## `create_set_plan`
 
 - Input: `{ name?, targetDurationMs?, targetDurationMinutes?, replayFromPlanId?, ... }`
-- `replayFromPlanId` reuses the referenced plan's frozen history context (reference plans, artist-use counts, policy version) and seed, so the same catalog + brief reproduces the same selection despite newer plans added since. The replayed plan's explanation records `historyMode: "replay"`. The CLI flag is `plan:create --name NAME --replay-from PLAN_UUID`.
+- `replayFromPlanId` reuses stored history (including opener IDs when available), seed and default strength under current policy and evidence. The explanation records `historyMode: "replay"`. The CLI flag is `plan:create --name NAME --replay-from PLAN_UUID`.
+- [Automatic rotation](scoring.md#repeat-requests) includes verified short workflows. `explanation.openerSearch` can include each route's `partial`, `merit` and `weakestJoinPenalty`; these are ranking diagnostics, not output verification.
 
 - Input: name, optional `targetDurationMinutes` or `targetDurationMs` (default 60 minutes; 1 minute–8 hours), BPM/arc/required/excluded/preferences/start/end/seed, `descriptors` 0–1 ranges, `genres` include/exclude, `qualityPolicy`, `requiredTransitions`
 - Output: `{ plan, explanation, validation, partial, quality }`
-- Errors: `TRACK_NOT_FOUND` when a required/start/end id does not exist. Named start/end and required tracks override pool filters (descriptors, moods, genres include, BPM, rating); an explicitly excluded track/artist/genre or a missing file still rejects the plan
-- Hard-rejects briefs with `NO_ANALYSIS`, `DESCRIPTOR_OUT_OF_RANGE`, `GENRE_EXCLUDED`, `DUPLICATE_RECORDING`; these surface as validation issue codes in the response, not as tool-level error envelopes
+- Errors: `TRACK_NOT_FOUND` when a required/start/end id does not exist. Named start/end and required tracks override pool filters (descriptors, genres include, BPM, rating); an explicitly excluded track/artist/genre, missing file or `unmixable` tag still rejects the pin.
+- Pool and selection exclusions appear in `explanation.rejected` (first 50 records). A narrow pool can still produce a complete short plan. Check `partial` and `quality` for readiness; `harmonicImportance` changes ranking, not strict key eligibility.
 - New plans default to `qualityPolicy: "strict"`. Joins always use continuity windows, supported sequential, and timing version 2.
 
 ## `get_set_plan` / `list_set_plans`

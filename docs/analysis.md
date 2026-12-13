@@ -26,6 +26,7 @@ Descriptors (`energy`, `danceability`, `acousticness`, `melodicness`, `valence`)
 - A published or leftover BPM is scored as a reference lock when it agrees with a passing free grid.
 - `set_cue_points` with `beatAnchorMs` rebuilds the grid as `gridSource: "anchor"` and raises stored confidence to at least 0.6. Pass existing cues or they are wiped.
 - A rejected grid whose raw estimate still folds into range at ≥ 0.3 exposes `bpmHint`. Hints never write `tracks.bpm` and cannot align a phrase-mix.
+- DSP 3.14.0 records local phase evidence in contiguous eight-bar intervals. Local disagreement lowers a window's rank. The separate whole-track `gridPhaseSuspect` flag can remove a track from a well-stocked pool; see [selection rules](scoring.md).
 
 ## Keys
 

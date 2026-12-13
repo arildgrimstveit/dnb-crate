@@ -1,6 +1,7 @@
 import { execFileSync } from "node:child_process";
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import path from "node:path";
+import { REPORT_ROOT } from "../lib/report-output.mts";
 
 import {
   APP_VERSION,
@@ -205,7 +206,7 @@ export function makeRunId(suite: string, shortSha: string): string {
 
 export function benchmarkReportPath(suite: string, runId: string): string {
   const safeSuite = suite.replace(/[^a-zA-Z0-9_-]/g, "-");
-  return path.join("tools", "reports", "benchmark", safeSuite, `${runId}.json`);
+  return path.join(REPORT_ROOT, "benchmark", safeSuite, `${runId}.json`);
 }
 
 /** Validate and write a benchmark report; refuses to overwrite an existing run id. */

@@ -10,7 +10,7 @@ surface), [cli](cli.md) (commands), [first-mix](first-mix.md) (onboarding).
 
 ```
 apps/cli          administration: same services as MCP, prints JSON envelopes
-apps/mcp-server   thin MCP adapters: 45 tools -> CatalogService, 4 resources, 1 prompt
+apps/mcp-server   thin MCP adapters: tools -> CatalogService, resources and prompt
   |
 packages/catalog  services + persistence + orchestration (no audio math)
   |
@@ -68,8 +68,7 @@ over-ceiling measurements fail the job rather than ship.
 ## packages/catalog
 
 Persistence is one SQLite database per config (`db.ts` opens, migrations run
-additively on open — `migrations/001..023`). Repositories own SQL, nothing else
-does:
+additively on open — `migrations/001..031`). Repositories handle persistence:
 
 | Module                                                                                                        | Owns                                                                                                       |
 | ------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------- |
@@ -98,7 +97,9 @@ and re-checked on resume; the plan transaction shares its checkpoint; render
 ids are reserved before enqueue. Success requires strict plan readiness, green
 render checks, and verified master+listen files.
 
-**Plan determinism.** Same catalog + brief + seed → same plan. All tie-breaks
+**Selection.** `planning/variety.ts` indexes recent families, directed pairs, openers and primary artists. `planning/plan-choice.ts` compares complete routes using the placed joins, after each route's own selection and repair. Only the chosen plan is saved. See [scoring](scoring.md) for the ordering and [benchmarking](benchmark.md) for the repeat-request controls.
+
+**Plan determinism.** For fixed evidence, history and policy, the same brief and seed reproduce the selection. Ranking tie-breaks
 are explicit (`id.localeCompare`), exploration is a seeded hash, and the retry
 layers (chain search, opener attempts, bounded repair search) are recorded in
 the plan's explanation. The regression oracle for any planner change is the
@@ -124,15 +125,15 @@ seed, catalog state, resolved history, policy version, and evidence — not
 unconditionally: current analysis, feedback, approved recipes, and the
 algorithm policy remain live inputs, and variety history is resolved from the
 plan store at planning time. "Exact replay" replans under current policy from
-the referenced plan's frozen history context (tracks, pairs, artist uses,
+the referenced plan's frozen history context (tracks, pairs, openers, artist uses,
 seed); it is not a whole-context snapshot replay.
 
 ## Stored data
 
 Tables: `tracks` (+ cue points, moods/subgenres/tags/genres relations),
-`track_analyses` (+ sections, `analysis_stages` per dsp/key), `set_plans` (+
+`track_analyses` (+ sections, `analysis_stages` per dsp/key, `track_loudness` curves), `set_plans` (+
 entries; constraints and transitions as validated JSON), `render_jobs`
-(+ manifests, frozen requests), `approved_recipes`, `track_feedback`,
+(+ manifests, frozen requests, `render_verification`), `approved_recipes`, `transition_feedback`,
 `hour_feedback`, `mix_workflows`, `worker_owner`. JSON columns are written by
 the code that owns their schema and validated on read where corruption would
 silently lie (plans, in particular).

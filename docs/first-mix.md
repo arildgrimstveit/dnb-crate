@@ -1,11 +1,15 @@
 # Folder to first mix
 
-Install Node.js 24+, pnpm, FFmpeg/ffprobe, KeyFinder CLI, and standalone Rubber Band 3+ before starting. Configure `databasePath`, `libraryRoots`, and a separate writable `outputRoot` in `dnb-crate.config.json`. The application never installs native tools or enables metadata enrichment. Musical analysis remains DnB-specific (160–190 BPM), although input formats include WAV, FLAC, MP3, unprotected M4A, Ogg Vorbis (`.ogg`/`.oga`), Ogg Opus (`.opus`), and AIFF. Existing configs with an explicit `supportedExtensions` list must add `.ogg`, `.oga`, and `.opus` (or omit the list to use defaults). Restart after changing config and scan again. Mix exports remain FLAC.
+Install Node.js 24+, pnpm 11+, FFmpeg/ffprobe and standalone Rubber Band 3+. Install KeyFinder CLI for automatic keys; manual or published keys also work. The application never installs native tools or enables metadata enrichment. Musical analysis remains DnB-specific (160–190 BPM), although input formats include WAV, FLAC, MP3, unprotected M4A, Ogg Vorbis (`.ogg`/`.oga`), Ogg Opus (`.opus`), and AIFF. Existing configs with an explicit `supportedExtensions` list must add `.ogg`, `.oga`, and `.opus` (or omit the list to use defaults). Restart after changing config and scan again. Mix exports remain FLAC.
+
+Replace the library path below; skip `config:init` if already configured. Keep `databasePath` and `outputRoot` outside your music folder.
 
 ```sh
 pnpm install --frozen-lockfile
+pnpm setup:check
+pnpm cli config:init --library "/path/to/your/dnb" --output ./output
 pnpm cli mix:preflight
-pnpm cli mix:create --name "First mix" --duration-min 60 --seed 1 --request-token first-mix-1 --wait
+pnpm cli mix:create --name "First mix" --duration-min 60 --mood liquid --energy build --seed 1 --request-token first-mix-1 --wait
 ```
 
 For a full brief, use the existing planning vocabulary:
@@ -24,7 +28,16 @@ Equivalent MCP request:
   "name": "start_mix_workflow",
   "arguments": {
     "requestToken": "first-mix-1",
-    "brief": { "name": "First mix", "targetDurationMinutes": 60, "seed": 1 }
+    "brief": {
+      "name": "First mix",
+      "targetDurationMinutes": 60,
+      "preferredMoods": ["liquid"],
+      "requestedArc": [
+        { "atFraction": 0, "targetEnergy": 4 },
+        { "atFraction": 1, "targetEnergy": 9 }
+      ],
+      "seed": 1
+    }
   }
 }
 ```

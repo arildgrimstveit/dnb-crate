@@ -1,5 +1,6 @@
-import { readFile } from "node:fs/promises";
 import { writeFile } from "node:fs/promises";
+import path from "node:path";
+import { reportDirectory } from "./lib/report-output.mts";
 
 import {
   createNodeProcessRunner,
@@ -53,7 +54,6 @@ for (const fraction of [0.1, 0.25, 0.5, 0.75, 0.9]) {
   );
 }
 // Persist the raw series beside the report for inspection.
-const out = "tools/reports/loudness-curve-sample.json";
+const out = path.join(await reportDirectory(), "loudness-curve-sample.json");
 await writeFile(out, JSON.stringify({ target, ...series }, null, 2));
 console.log(`series written to ${out}`);
-void readFile;

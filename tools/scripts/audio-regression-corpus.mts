@@ -28,11 +28,12 @@
  *
  * Usage: pnpm tsx tools/scripts/audio-regression-corpus.mts [--json]
  * Requires ffmpeg on PATH. Writes a uniquely-stamped JSON report to
- * tools/reports/ (same-day reruns never overwrite).
+ * output/reports/ (same-day reruns never overwrite).
  */
 import { mkdir, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
+import { reportDirectory } from "./lib/report-output.mts";
 
 import { createCatalogRuntime } from "../../packages/catalog/src/index.ts";
 import { buildIsolatedConfig } from "./lib/isolated-config.mts";
@@ -501,15 +502,12 @@ const summary = {
   totalRuntimeMs: results.reduce((sum, r) => sum + r.runtimeMs, 0),
 };
 
-// Q07: explicitly enumerated known failures - recorded findings with named
-// follow-ups (beatmatching-followups.md). They do not fail the gate; any
-// OTHER escape/false-alarm/numeric failure does. Remove an entry when its
-// recorded follow-up lands.
+// See tools/reports/beatmatching-calibration.md for the two measured exceptions.
+// Any other escape, false alarm or numeric failure fails the gate.
 const KNOWN_FAILURES: Record<string, string> = {
-  "half-beat":
-    "known false-abstention: half-beat misalignment abstains instead of flagging (recorded; beatmatching-followups)",
+  "half-beat": "known false-abstention: half-beat misalignment abstains instead of flagging",
   "shift-140":
-    "known measurement bias: offset estimator under-reports at large shifts, coverage collapses to 15/64 (recorded; beatmatching-followups)",
+    "known measurement bias: offset estimator under-reports at large shifts, coverage collapses to 15/64",
 };
 // Q07 gate: documented nonzero exits.
 //   0 = clean | 2 = infrastructure errors | 3 = unexpected escape/false alarm
@@ -594,8 +592,7 @@ const report = {
   summary,
   gate,
 };
-const reportDir = path.join(import.meta.dirname, "..", "reports");
-await mkdir(reportDir, { recursive: true });
+const reportDir = await reportDirectory();
 // Unique per run: a UTC date filename silently overwrote same-day reruns.
 const stamp = `${new Date().toISOString().replace(/[:.]/g, "-")}-${process.pid.toString(36)}`;
 const reportPath = path.join(reportDir, `audio-regression-${stamp}.json`);

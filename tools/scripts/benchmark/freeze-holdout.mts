@@ -63,7 +63,7 @@ function assertHoldoutManifestV1(raw: unknown): HoldoutManifestV1 {
   return obj as HoldoutManifestV1;
 }
 
-function seededUnit(seed: number, key: string): number {
+export function seededUnit(seed: number, key: string): number {
   const digest = createHash("sha256").update(`${seed}:${key}`).digest();
   const n = digest.readUInt32BE(0);
   return n / 0x1_0000_0000;

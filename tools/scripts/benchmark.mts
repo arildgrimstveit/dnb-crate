@@ -53,6 +53,7 @@ import {
   DEFAULT_HOLDOUT_PATH,
   loadHoldoutManifest,
   recordHoldoutExposure,
+  seededUnit,
 } from "./benchmark/freeze-holdout.mts";
 import { generateSyntheticCrate, type SyntheticCrateClass } from "./benchmark/synthetic-crates.mts";
 
@@ -85,11 +86,6 @@ function assertMatrixV1(raw: unknown): BenchmarkMatrixV1 {
     throw new Error("Invalid benchmark matrix (expected schemaVersion 1)");
   }
   return obj as BenchmarkMatrixV1;
-}
-
-function seededScore(seed: number, key: string): number {
-  const digest = createHash("sha256").update(`${seed}:${key}`).digest();
-  return digest.readUInt32BE(0) / 0x1_0000_0000;
 }
 
 async function dirSizeBytes(dirPath: string): Promise<number> {
@@ -243,7 +239,7 @@ function computeTotals(
   };
 }
 
-async function runWorkflowRequest(input: {
+export async function runWorkflowRequest(input: {
   runtime: CatalogRuntime;
   outputRoot: string;
   cellId: string;
@@ -401,7 +397,7 @@ async function runWorkflowRequest(input: {
     distinctTrackIds,
     distinctArtistKeys,
     pairKeys,
-    repairAttempts: done.loudnessRepairs?.length ?? 0,
+    repairAttempts: (done.loudnessRepairs?.length ?? 0) + (done.repairs?.length ?? 0),
     joins,
     invariants,
     timingsMs: { total: totalMs, plan: null, render: null, check: checkMs },
@@ -425,7 +421,7 @@ function selectPoolTrackIds(
   if (poolSpec.startsWith("size:")) {
     const target = Number(poolSpec.slice("size:".length));
     const ordered = [...splitTrackIds].sort(
-      (a, b) => seededScore(seed, a) - seededScore(seed, b) || a.localeCompare(b),
+      (a, b) => seededUnit(seed, a) - seededUnit(seed, b) || a.localeCompare(b),
     );
     return new Set(ordered.slice(0, Math.min(target, ordered.length)));
   }
@@ -872,4 +868,5 @@ async function main() {
   }
 }
 
-await main();
+// Also support Node 24.0–24.1, before import.meta.main was added.
+if (process.argv[1] && path.resolve(process.argv[1]) === import.meta.filename) await main();

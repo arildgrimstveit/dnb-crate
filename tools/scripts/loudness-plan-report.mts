@@ -1,6 +1,7 @@
 import { createRequire } from "node:module";
 import { writeFile } from "node:fs/promises";
 import path from "node:path";
+import { reportDirectory } from "./lib/report-output.mts";
 
 import {
   createNodeProcessRunner,
@@ -162,11 +163,6 @@ const report = {
   solution,
   detail,
 };
-const out = path.join(
-  import.meta.dirname,
-  "..",
-  "reports",
-  `loudness-plan-${planId.slice(0, 8)}.json`,
-);
+const out = path.join(await reportDirectory(), `loudness-plan-${planId.slice(0, 8)}.json`);
 await writeFile(out, JSON.stringify(report, null, 2));
 console.log(`report: ${path.relative(process.cwd(), out)}`);
