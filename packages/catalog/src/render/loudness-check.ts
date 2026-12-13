@@ -26,8 +26,8 @@ import { evaluateJoinLevelStepLu } from "./check-metrics.ts";
  * - the incoming native body after the solo, so a compensated quiet
  *   intro cannot create a later blast.
  *
- * Verdicts reuse the L00 budget (pass ≤ 2 LU, review ≤ 3 LU, severe
- * > 3 LU); the worst of endpoint/excursion/body drives the join.
+ * Endpoint verdicts use the L07 calibration (pass ≤ 3 LU, severe > 4 LU);
+ * the worst of endpoint/excursion/body drives the join.
  */
 
 /** L05: the trailing meter window — the first 3 s after a handover

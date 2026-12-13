@@ -7,17 +7,12 @@ import {
   PLANNER_LOOKAHEAD_CONTINUATIONS,
   PLANNER_LOOKAHEAD_WEIGHT,
   PLANNER_JOIN_GROOVE_WEIGHT,
-  PLANNER_OPENER_ATTEMPTS,
   PLANNER_SHORTLIST_SIZE,
   PLANNER_SPARSE_OVERLAP_WEIGHT,
-  VARIETY_REPEATED_PAIR_COST,
-  VARIETY_REPEATED_TRACK_COST,
-  VARIETY_RECENT_ARTIST_COST,
   interpolateEnergy,
   pairKey,
   harmonicRelation,
   isConservativeHarmonic,
-  recordingFamilyKeyFrom,
   resolveCanonicalKeyConfidence,
   scoreCandidate,
   hashSeed,
@@ -31,12 +26,7 @@ import {
 
 import { planDurationMs, type TimelineAnalysis } from "./timeline.ts";
 import { compilePlanningConstraints } from "./constraints.ts";
-import {
-  artistKey,
-  grooveCompatibility,
-  primaryArtistKey,
-  sparseOverlapPenalty,
-} from "./shared.ts";
+import { artistKey, grooveCompatibility, sparseOverlapPenalty } from "./shared.ts";
 import {
   hasShortPlayable,
   makeEntryRebuilder,
@@ -50,6 +40,9 @@ import { buildFinalPlan } from "./finalize.ts";
 import type { ProfileSeries } from "./loudness-profile.ts";
 import { repairSequence } from "./repair-search.ts";
 import type { RecipeRecallLookup } from "./recall.ts";
+import { varietyScorer, type VarietyHistory } from "./variety.ts";
+import { choosePlan } from "./plan-choice.ts";
+import type { JoinCandidateMemo } from "./join-candidates.ts";
 
 const DEFAULT_ARC = [
   { atFraction: 0, targetEnergy: 3 },
@@ -65,20 +58,12 @@ export function draftSetPlan(
     percentiles?: DescriptorPercentiles | null;
     feedback?: FeedbackIndex | null;
     recipes?: RecipeRecallLookup | null;
-    varietyHistory?: {
-      trackIds: string[];
-      pairs: Array<{ outgoingTrackId: string; incomingTrackId: string }>;
-      /** Primary-artist key -> number of recent plans containing that
-       * artist. Penalizes artists heard in recent mixes so prolific
-       * catalogs don't just rotate tracks. */
-      recentArtistUses?: Record<string, number>;
-      /** How the references were resolved (F8): recorded with the plan. */
-      mode?: "auto" | "explicit" | "off" | "replay";
-    };
+    varietyHistory?: VarietyHistory;
     /** Internal single retry with complete-chain candidates; keeps the user's brief and seed. */
     chainSearch?: boolean;
     /** Bounded alternate opener attempt; never changes the user's seed or constraints. */
     openerAttempt?: number;
+    joinCandidateMemo?: JoinCandidateMemo;
     /** L03: stored loudness series lookup — stamped contracts carry
      * their predicted loudness profiles when series evidence exists. */
     loudnessSeries?: (trackId: string) => ProfileSeries | null;
@@ -104,16 +89,7 @@ export function draftSetPlan(
   const now = new Date().toISOString();
   const timingPlan = { rateRegionsVersion: 2 } as const;
   const varietyStrength = input.variety?.strength ?? 0.7;
-  const historyIds = new Set(options.varietyHistory?.trackIds ?? []);
-  const catalogById = new Map(catalog.map((track) => [track.id, track]));
-  const recordingOf = (id: string) => catalogById.get(id)?.recordingKey ?? id;
-  const historyRecordings = new Set([...historyIds].map(recordingOf));
-  const historyPairs = new Set(
-    (options.varietyHistory?.pairs ?? []).map((pair) =>
-      pairKey(recordingOf(pair.outgoingTrackId), recordingOf(pair.incomingTrackId)),
-    ),
-  );
-  const recentArtistUses = options.varietyHistory?.recentArtistUses ?? {};
+  const variety = varietyScorer(catalog, options.varietyHistory, varietyStrength);
   const planningPool = buildPlanningPool(catalog, input, {
     analyses,
     percentiles: options.percentiles,
@@ -134,7 +110,7 @@ export function draftSetPlan(
     reuseForPair: (outgoingTrackId, incomingTrackId) =>
       compiled.reuseForPair(outgoingTrackId, incomingTrackId),
   };
-  const joinCandidateMemo = new Map();
+  const joinCandidateMemo = options.joinCandidateMemo ?? new Map();
   const { rebuildEntries, rebuildEntriesOrNull } = makeEntryRebuilder(analyses, {
     dropAnchored: input.dropAnchored,
     targetBpm: input.targetBpm,
@@ -188,12 +164,7 @@ export function draftSetPlan(
   // 2026-10 listening sessions: radio/extended/album edits carry distinct
   // recording keys, and one plan picked "Heartbeat Loud" twice through them.
   // Families deduplicate edition variants of the same production.
-  const familyOf = (track: Track) =>
-    recordingFamilyKeyFrom({
-      artist: track.artist,
-      artistCanonical: track.artistCanonical,
-      title: track.title,
-    });
+  const familyOf = (track: Track) => variety.family(track.id);
   const usedFamilies = new Set<string>();
   const pick = (track: Track) => {
     selected.push(track);
@@ -211,6 +182,7 @@ export function draftSetPlan(
   const lookaheadById = new Map<string, number>();
   const requiredProgressById = new Map<string, number>();
   const reservedEnd = ending && ending.id !== start?.id ? ending : undefined;
+  const goals = [...new Set([...requiredIds, ...(reservedEnd ? [reservedEnd.id] : [])])];
   const remainingRequired = () =>
     requiredIds.filter((id) => !used.has(id) && id !== reservedEnd?.id);
 
@@ -227,7 +199,7 @@ export function draftSetPlan(
   };
   // Key reachability is a ranking hint only; actual timeline/evidence gates still decide.
   const keyDistances = new Map<string, Map<string, number>>();
-  for (const id of requiredIds.filter((id) => !compiled.reservedIncoming.has(id))) {
+  for (const id of goals.filter((id) => !compiled.reservedIncoming.has(id))) {
     const key = byId.get(id)?.camelotKey;
     if (!key) continue;
     const distance = new Map<string, number>([[key, 0]]);
@@ -258,7 +230,12 @@ export function draftSetPlan(
       : 0;
   };
 
-  const scoreFor = (candidate: Track, source: Track | null, fraction: number) => {
+  const scoreFor = (
+    candidate: Track,
+    source: Track | null,
+    fraction: number,
+    prefix = selected,
+  ) => {
     const candA = analyses.get(candidate.id);
     const srcA = source ? analyses.get(source.id) : undefined;
     const dropBars =
@@ -284,12 +261,12 @@ export function draftSetPlan(
       preferredSubgenres: input.preferredSubgenres ?? [],
       preferredTags: input.preferredTags ?? [],
       preferredArtists: input.preferredArtists ?? [],
-      recentArtistIds: selected.map(artistKey),
+      recentArtistIds: prefix.map(artistKey),
       artistRepeatSpacing: spacing,
       harmonicImportance,
       explorationWeight,
       seed,
-      alreadyUsed: used.has(candidate.id),
+      alreadyUsed: prefix.some((track) => track.id === candidate.id),
       suggestedEnergy: candA?.suggestedEnergy ?? candA?.descriptors?.suggestedEnergy ?? null,
       sourceSuggestedEnergy: srcA?.suggestedEnergy ?? srcA?.descriptors?.suggestedEnergy ?? null,
       outgoingOutroMs: srcA?.outroLenMs ?? null,
@@ -322,32 +299,10 @@ export function draftSetPlan(
       sourceQuietTail: quietTail,
       candidateGenres: candidate.genres,
     });
-    const repeatedTrack = historyRecordings.has(candidate.recordingKey ?? candidate.id);
-    const repeatedPair =
-      source != null &&
-      historyPairs.has(
-        pairKey(source.recordingKey ?? source.id, candidate.recordingKey ?? candidate.id),
-      );
-    const recentArtistUse = recentArtistUses[primaryArtistKey(candidate) ?? ""] ?? 0;
-    const cost =
-      varietyStrength *
-      ((repeatedTrack ? VARIETY_REPEATED_TRACK_COST : 0) +
-        (repeatedPair ? VARIETY_REPEATED_PAIR_COST : 0) +
-        recentArtistUse * VARIETY_RECENT_ARTIST_COST);
-    score.components.recentlyUsed -= cost;
-    score.total -= cost;
-    if (repeatedTrack) score.reasons.push("RECENT_MIX_RECORDING");
-    if (repeatedPair) score.reasons.push("RECENT_MIX_PAIR");
-    if (recentArtistUse > 0) score.reasons.push(`RECENT_MIX_ARTIST(${recentArtistUse})`);
-    // Groove compatibility: penalize joins whose drum patterns fight. The
-    // beat profiles (kick/snare per beat) capture the "very noisy" and
-    // "galloping" perception when two incompatible grooves are blended by
-    // phrase_mix — a signal no aggregate descriptor can see (beatmatching
-    // followups item 1: verified on Freefall→Go vs Just a Thought→Freefall).
-    // Score-time approximation: windows are not planned yet, so this reads
-    // file-tail/file-head slices. chooseTransition re-scores the same pair
-    // on the actual overlap-local material when the window is known (F3);
-    // keep that split honest rather than pretending these are the same bars.
+    variety.apply(score, source, candidate);
+    // Kick/snare profiles can reveal galloping that aggregate scores miss.
+    // This file-edge estimate only ranks tracks; chooseTransition checks
+    // the actual overlap once the window is known.
     const groove = source
       ? grooveCompatibility(srcA?.bars, candA?.bars, 64, {
           outgoingSyncopation: srcA?.descriptors?.grooveSyncopation ?? null,
@@ -477,6 +432,9 @@ export function draftSetPlan(
     if (candidates.length === 0) {
       break;
     }
+    // For A → B → C, the shortlist for B is constrained by A. The pool for
+    // C must instead be checked against B (or the end of B's pinned chain).
+    const remaining = candidates;
     const requiredLeft = remainingRequired().filter((id) => !compiled.reservedIncoming.has(id));
     const picksLeftEstimate = Math.max(
       requiredLeft.length,
@@ -549,25 +507,42 @@ export function draftSetPlan(
       1,
     );
     for (const item of top) {
-      const nextCandidates = usable
+      const chain = qualityPolicy === "strict" ? chainFrom(item.track) : [item.track];
+      const tail = chain.at(-1)!;
+      const prefix = [...selected, ...chain];
+      if (tail.id === reservedEnd?.id) continue;
+      const nextCandidates = (qualityPolicy === "strict" ? remaining : usable)
         .filter((track) => {
-          if (track.id === item.track.id) {
+          if (
+            chain.some(
+              (member) =>
+                member.id === track.id ||
+                (track.recordingKey && member.recordingKey === track.recordingKey) ||
+                familyOf(member) === familyOf(track),
+            )
+          )
             return false;
-          }
-          if (track.recordingKey && track.recordingKey === item.track.recordingKey) {
-            return false;
-          }
-          return true;
+          if (qualityPolicy !== "strict") return true;
+          if (!respectsSpacing(track, prefix, spacing)) return false;
+          const req = compiled.constraintFor(tail.id, track.id);
+          return (
+            req?.allowQualityException ||
+            req?.reuse === "recipe" ||
+            isConservativeHarmonic(harmonicRelation(tail.camelotKey, track.camelotKey))
+          );
         })
-        .map((track) => ({ track, score: scoreFor(track, item.track, nextFraction).total }))
-        .sort((a, b) => b.score - a.score);
+        .map((track) => ({ track, score: scoreFor(track, tail, nextFraction, prefix).total }))
+        .sort((a, b) => b.score - a.score || a.track.id.localeCompare(b.track.id));
       if (qualityPolicy === "strict") {
         // Score a continuation that can actually host both joins, rather than metadata alone.
         const continuation = nextCandidates
           .slice(0, PLANNER_LOOKAHEAD_CONTINUATIONS)
-          .find(({ track }) =>
-            selectionQualityOk([...selected, ...chainFrom(item.track), ...chainFrom(track)]),
-          );
+          .find(({ track }) => {
+            const trial = [...prefix, ...chainFrom(track)];
+            if (!selectionQualityOk(trial)) return false;
+            const entries = rebuildEntriesOrNull(trial);
+            return entries != null && !hasShortPlayable(entries, trial);
+          });
         item.lookahead = continuation?.score ?? 0;
       } else item.lookahead = nextCandidates[0]?.score ?? 0;
     }
@@ -747,6 +722,7 @@ export function draftSetPlan(
   const minDuration = targetDurationMs - targetToleranceMs;
   const maxDuration = targetDurationMs + targetToleranceMs;
   const requiredSatisfied = (tracks: Track[]) =>
+    (!reservedEnd || tracks.at(-1)?.id === reservedEnd.id) &&
     requiredIds.every((id) => tracks.some((track) => track.id === id)) &&
     [...compiled.successorOf].every(([id, row]) => {
       const index = tracks.findIndex((track) => track.id === id);
@@ -791,10 +767,9 @@ export function draftSetPlan(
       maxDurationMs: maxDuration,
       evaluate(ids) {
         const tracks = ids.map((id) => byId.get(id)!);
-        const recordings = tracks.flatMap((track) =>
-          track.recordingKey ? [track.recordingKey] : [],
-        );
-        if (new Set(recordings).size !== recordings.length) return "DUPLICATE_RECORDING";
+        // A duration repair must not reintroduce a second edit of a tune.
+        if (new Set(tracks.map(familyOf)).size !== tracks.length)
+          return "DUPLICATE_RECORDING_FAMILY";
         const failure = selectionQualityFailure(tracks);
         if (failure) return failure;
         const trial = rebuildEntriesOrNull(tracks);
@@ -813,7 +788,7 @@ export function draftSetPlan(
             harmonic += 2;
           }
         }
-        const missingRoots = requiredIds.filter(
+        const missingRoots = goals.filter(
           (id) => !ids.includes(id) && !compiled.reservedIncoming.has(id),
         );
         let progress = 0;
@@ -831,7 +806,7 @@ export function draftSetPlan(
         let total = 0;
         for (let i = 0; i < tracks.length; i += 1) {
           const fraction = tracks.length <= 1 ? 0 : i / (tracks.length - 1);
-          total += scoreFor(tracks[i]!, tracks[i - 1] ?? null, fraction).total;
+          total += scoreFor(tracks[i]!, tracks[i - 1] ?? null, fraction, tracks.slice(0, i)).total;
         }
         return total;
       },
@@ -847,10 +822,8 @@ export function draftSetPlan(
     repairSearch = repaired.diagnostics;
     const trial = repaired.ids.map((id) => byId.get(id)!);
     // Preserve the old result unless the repair actually improves hard requirements or duration.
-    const oldMissing = requiredIds.filter(
-      (id) => !selected.some((track) => track.id === id),
-    ).length;
-    const newMissing = requiredIds.filter((id) => !repaired.ids.includes(id)).length;
+    const oldMissing = goals.filter((id) => !selected.some((track) => track.id === id)).length;
+    const newMissing = goals.filter((id) => !repaired.ids.includes(id)).length;
     const oldDistance = Math.max(minDuration - duration, duration - maxDuration, 0);
     if (
       repairSearch.status === "ready" ||
@@ -898,7 +871,7 @@ export function draftSetPlan(
     if (
       (!retry.partial && retryDuration >= minDuration && retryDuration <= maxDuration) ||
       (chainRetry.missingRequiredTransitions.length === 0 &&
-        requiredIds.every((id) => chainRetry!.trackIds.includes(id)))
+        goals.every((id) => chainRetry!.trackIds.includes(id)))
     ) {
       retry.explanation.chainRetry = chainRetry;
       return retry;
@@ -911,22 +884,19 @@ export function draftSetPlan(
     entries,
     explanationInput: {
       seed,
-      scoreFor,
+      scoreFor: (track, source, fraction) =>
+        scoreFor(track, source, fraction, selected.slice(0, selected.indexOf(track))),
       lookaheadById,
       requiredProgressById,
       rejected,
-      varietyStrength,
-      historyIds,
-      historyRecordings,
-      historyPairs,
+      variety: input.variety
+        ? variety.explain(input.variety.referencePlanIds, selected)
+        : undefined,
       originalDescriptorFilters,
       descriptorFilters,
       relaxationSteps,
       repairSearch,
       chainRetry,
-      varietyPairs: options.varietyHistory?.pairs ?? [],
-      recentArtistUses: options.varietyHistory?.recentArtistUses ?? {},
-      varietyHistoryMode: options.varietyHistory?.mode ?? "explicit",
     },
     targetDurationMs,
     requestedArc,
@@ -935,49 +905,27 @@ export function draftSetPlan(
     compiled,
     createdAt: now,
   });
-  let result = { plan, explanation, partial, partialReasons };
+  const result = { plan, explanation, partial, partialReasons };
   if (
-    qualityPolicy === "strict" &&
-    !input.startTrackId &&
-    !options.openerAttempt &&
-    !options.chainSearch &&
-    (partial || duration < minDuration || duration > maxDuration)
-  ) {
-    const distance = (candidate: typeof result) => {
-      const actual = planDurationMs(candidate.plan.entries, timingPlan);
-      const missing = requiredIds.filter(
-        (id) => !candidate.plan.entries.some((entry) => entry.trackId === id),
-      ).length;
-      const missingPairs = [...compiled.successorOf].filter(([id, requirement]) => {
-        const index = candidate.plan.entries.findIndex((entry) => entry.trackId === id);
-        return (
-          index < 0 || candidate.plan.entries[index + 1]?.trackId !== requirement.incomingTrackId
-        );
-      }).length;
-      return (
-        (missing + missingPairs) * targetDurationMs +
-        Math.max(minDuration - actual, actual - maxDuration, 0)
-      );
-    };
-    const attempts = [{ openerTrackId: plan.entries[0]?.trackId ?? null, durationMs: duration }];
-    for (let attempt = 1; attempt <= PLANNER_OPENER_ATTEMPTS; attempt += 1) {
-      const alternative = draftSetPlan(catalog, input, analyses, {
+    qualityPolicy !== "strict" ||
+    input.startTrackId ||
+    options.openerAttempt ||
+    options.chainSearch
+  )
+    return result;
+  return choosePlan(
+    result,
+    (openerAttempt) =>
+      draftSetPlan(catalog, input, analyses, {
         ...options,
-        openerAttempt: attempt,
-      });
-      const actual = planDurationMs(alternative.plan.entries, timingPlan);
-      attempts.push({
-        openerTrackId: alternative.plan.entries[0]?.trackId ?? null,
-        durationMs: actual,
-      });
-      if (
-        distance(alternative) < distance(result) ||
-        (distance(alternative) === distance(result) && result.partial && !alternative.partial)
-      )
-        result = alternative;
-      if (!result.partial && distance(result) === 0) break;
-    }
-    result.explanation.openerSearch = attempts;
-  }
-  return result;
+        openerAttempt,
+        joinCandidateMemo,
+      }),
+    goals,
+    pool.length > 1 &&
+      entries.length > 1 &&
+      varietyStrength > 0 &&
+      Boolean(options.varietyHistory?.trackIds.length),
+    explorationWeight,
+  );
 }

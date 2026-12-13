@@ -196,10 +196,8 @@ export type RenderCheckJoin = {
   plannedLevelStepLu: number | null;
   /** Measured level step across the overlap from the rendered master. */
   levelStepLu: number | null;
-  /** L00 loudness-continuity verdict for `levelStepLu`: pass requires the
-   * measured endpoint step within the 2 LU budget. "review" (2-3 LU) and
-   * "unmeasured" (missing/invalid measurement) both block automatic
-   * verification; "fail" (> 3 LU) is a severe discontinuity. */
+  /** Worst measured verdict across endpoint, overlap and incoming body.
+   * Only a pass clears automatic verification. */
   levelStepStatus: "pass" | "review" | "fail" | "unmeasured";
   /** Null on pass; otherwise the budget breach or process-failure reason. */
   levelStepReason: string | null;
@@ -1323,7 +1321,7 @@ export class RenderCoordinator {
     // planned (whole-track) gate above stays as a diagnostic/containment,
     // but the reported incident measured -6.5 LU while its planned
     // arithmetic read exactly -5.0 LU — inside the old gate. Severe joins
-    // (> 3 LU) fail; review-band (2-3 LU) and unmeasured joins block
+    // fail; review-band and unmeasured joins block
     // automatic verification the same way: an unknown is never a pass.
     const levelSevereJoins = joins.filter((join) => join.levelStepStatus === "fail");
     const levelReviewJoins = joins.filter(

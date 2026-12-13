@@ -95,6 +95,7 @@ import { analysisToTimeline } from "./planning/timeline.ts";
 import {
   LOUDNESS_PROFILE_POLICY_VERSION,
   buildJoinLoudnessProfile,
+  placedJoinGeometry,
   type ProfileSeries,
 } from "./planning/loudness-profile.ts";
 import {
@@ -364,6 +365,7 @@ export class CatalogService {
     const stored = this.requirePlan(setPlanId);
     const entries = [...stored.plan.entries].sort((a, b) => a.order - b.order);
     const profiles = [] as Array<ReturnType<typeof buildJoinLoudnessProfile>>;
+    const barMs = stored.plan.targetBpm ? (4 * 60_000) / stored.plan.targetBpm : null;
     for (let i = 0; i + 1 < entries.length; i += 1) {
       const outgoing = entries[i]!;
       const incoming = entries[i + 1]!;
@@ -371,26 +373,11 @@ export class CatalogService {
         buildJoinLoudnessProfile({
           outgoingTrackId: outgoing.trackId,
           incomingTrackId: incoming.trackId,
-          outgoing: {
-            sourceStartMs: outgoing.sourceStartMs,
-            sourceEndMs: outgoing.sourceEndMs,
-            playbackRate: outgoing.playbackRate,
-          },
-          incoming: {
-            sourceStartMs: incoming.sourceStartMs,
-            sourceEndMs: incoming.sourceEndMs,
-            playbackRate: incoming.playbackRate,
-          },
-          overlapMs: outgoing.transitionToNext?.durationMs ?? 0,
-          incomingNextOverlapMs: incoming.transitionToNext?.durationMs ?? 0,
-          barMs:
-            stored.plan.targetBpm != null && stored.plan.targetBpm > 0
-              ? (4 * 60_000) / stored.plan.targetBpm
-              : null,
+          ...placedJoinGeometry(outgoing, incoming, barMs),
           outgoingGainDb: outgoing.gainDb,
           incomingGainDb: incoming.gainDb,
-          outgoingSeries: this.analyses.getLoudness(outgoing.trackId),
-          incomingSeries: this.analyses.getLoudness(incoming.trackId),
+          outgoingSeries: this.loudnessSeriesFor(outgoing.trackId),
+          incomingSeries: this.loudnessSeriesFor(incoming.trackId),
         }),
       );
     }
@@ -415,7 +402,7 @@ export class CatalogService {
    * L04 (19 October loudness investigation): solve the whole plan's gain
    * chain at once — every entry's interval intersected from the -6/+3 dB
    * bounds, the per-source peak ceiling and explicit pins (L01); every
-   * ordinary join constrained to the 2 LU budget with the 1 LU aim,
+   * ordinary join constrained to the 3 LU budget with the 1 LU aim,
    * using the join-local levels from the L03 profiles. With
    * apply=true (default) a solved plan is saved with the resolved gains
    * (derived provenance, one value across entry/contract/manifest) and
@@ -432,6 +419,7 @@ export class CatalogService {
     // (body value, integrated fallback); the stored series supplies the
     // join-local constraints.
     const context = this.sequenceGainContextFor(entries.map((entry) => entry.trackId));
+    const barMs = stored.plan.targetBpm ? (4 * 60_000) / stored.plan.targetBpm : null;
     const result = planSequenceGains({
       entries: entries.map((entry) => ({
         entryId: entry.id,
@@ -441,29 +429,9 @@ export class CatalogService {
         truePeakDb: context.anchorByTrackId.get(entry.trackId)?.truePeakDb ?? null,
         anchorLufs: context.anchorByTrackId.get(entry.trackId)?.lufs ?? null,
       })),
-      joins: entries.slice(0, -1).map((outgoing, index) => {
-        const incoming = entries[index + 1]!;
-        return {
-          outgoing: {
-            trackId: outgoing.trackId,
-            sourceStartMs: outgoing.sourceStartMs,
-            sourceEndMs: outgoing.sourceEndMs,
-            playbackRate: outgoing.playbackRate,
-          },
-          incoming: {
-            trackId: incoming.trackId,
-            sourceStartMs: incoming.sourceStartMs,
-            sourceEndMs: incoming.sourceEndMs,
-            playbackRate: incoming.playbackRate,
-          },
-          overlapMs: outgoing.transitionToNext?.durationMs ?? 0,
-          incomingNextOverlapMs: incoming.transitionToNext?.durationMs ?? 0,
-          barMs:
-            stored.plan.targetBpm != null && stored.plan.targetBpm > 0
-              ? (4 * 60_000) / stored.plan.targetBpm
-              : null,
-        };
-      }),
+      joins: entries
+        .slice(0, -1)
+        .map((outgoing, index) => placedJoinGeometry(outgoing, entries[index + 1]!, barMs)),
       seriesByTrackId: context.seriesByTrackId,
     });
     if (result.status !== "solved" || options.apply === false) {
@@ -483,10 +451,6 @@ export class CatalogService {
         gainPolicy: LEVEL_MATCH_GAIN_POLICY_VERSION,
       };
     });
-    const barMs =
-      stored.plan.targetBpm != null && stored.plan.targetBpm > 0
-        ? (4 * 60_000) / stored.plan.targetBpm
-        : null;
     const syncedEntries = syncResolvedJoinContractsForGains(updatedEntries, {
       seriesByTrackId: context.seriesByTrackId,
       barMs,
@@ -504,7 +468,7 @@ export class CatalogService {
    * none is stored) — plan builds freeze predicted profiles into the
    * stamped join contracts. */
   loudnessSeriesFor(trackId: string): ProfileSeries {
-    return this.analyses.getLoudness(trackId);
+    return this.analyses.getPlanningLoudness(trackId);
   }
 
   getAnalysisStatus(analysisJobId?: string): { jobs: AnalysisJob[] } {
@@ -869,12 +833,20 @@ export class CatalogService {
         if (frozenVariety) {
           const varietyHistory = {
             trackIds: frozenVariety.trackIds,
+            openerTrackIds: frozenVariety.openerTrackIds ?? [],
             pairs: frozenVariety.pairs,
             recentArtistUses: frozenVariety.recentArtistUses ?? {},
             mode: "replay" as const,
           };
           return this.createSetPlanWithHistory(
-            { ...input, seed: replaySeed ?? input.seed },
+            {
+              ...input,
+              seed: replaySeed ?? input.seed,
+              variety: {
+                referencePlanIds: frozenVariety.referencePlanIds,
+                strength: input.variety?.strength ?? frozenVariety.strength,
+              },
+            },
             varietyHistory,
             frozenVariety.referencePlanIds,
             candidateTrackIds,
@@ -899,7 +871,7 @@ export class CatalogService {
         referencePlanIds = [];
       } else {
         historyMode = "auto";
-        // R7: eligibility (>= VARIETY_HISTORY_MIN_ENTRIES entries) is applied
+        // R7: eligibility (long plans or verified short mixes) is applied
         // IN the query, then the scan window walks qualifying plans — a run
         // of short drafts can no longer hide older qualifying history the
         // way the old raw-page-then-filter did.
@@ -934,6 +906,9 @@ export class CatalogService {
       }
       const varietyHistory = {
         trackIds: [...trackIds],
+        openerTrackIds: referencePlans.flatMap((plan) =>
+          plan.entries.slice(0, 1).map((entry) => entry.trackId),
+        ),
         pairs,
         recentArtistUses,
         mode: historyMode,
@@ -983,7 +958,7 @@ export class CatalogService {
         lufs: timeline?.bodyShortTermLufs ?? timeline?.integratedLufs ?? null,
         truePeakDb: timeline?.truePeakDb ?? null,
       });
-      seriesByTrackId.set(trackId, this.analyses.getLoudness(trackId));
+      seriesByTrackId.set(trackId, this.loudnessSeriesFor(trackId));
     }
     return { anchorByTrackId, seriesByTrackId };
   }
@@ -1008,6 +983,7 @@ export class CatalogService {
     input: CreateSetPlanInput,
     varietyHistory: {
       trackIds: string[];
+      openerTrackIds?: string[];
       pairs: Array<{ outgoingTrackId: string; incomingTrackId: string }>;
       recentArtistUses: Record<string, number>;
       mode: "auto" | "explicit" | "off" | "replay";
@@ -1032,7 +1008,7 @@ export class CatalogService {
       if (seriesCache.has(trackId)) {
         return seriesCache.get(trackId) ?? null;
       }
-      const loaded = this.analyses.getLoudness(trackId);
+      const loaded = this.loudnessSeriesFor(trackId);
       seriesCache.set(trackId, loaded);
       return loaded;
     };
@@ -1478,11 +1454,7 @@ export class CatalogService {
       // the DSP stage's strong content hash so stale series fall back to
       // integrated loudness until re-measured.
       const loudness = this.analyses.getLoudnessSummary(track.id);
-      const dspStage = this.analyses.getStage(track.id, "dsp");
-      const hashFresh =
-        dspStage?.contentHash == null ||
-        (loudness?.contentHash != null && loudness.contentHash === dspStage.contentHash);
-      if (loudness?.medianShortTermLufs != null && hashFresh) {
+      if (loudness?.medianShortTermLufs != null) {
         timeline.bodyShortTermLufs = loudness.medianShortTermLufs;
       }
     }

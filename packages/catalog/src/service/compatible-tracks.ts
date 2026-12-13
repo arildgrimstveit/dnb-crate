@@ -43,7 +43,7 @@ export function findCompatibleTracks(
     const row = analysisForTimeline(resolveTrackEvidence(analyses, trackId));
     // Q04: attach the section-aware body loudness from the stored series
     // when present (null otherwise - integrated stays the fallback).
-    const loudness = analyses.getLoudness(trackId);
+    const loudness = analyses.getLoudnessSummary(trackId);
     if (row && loudness?.medianShortTermLufs != null) {
       return { ...row, bodyShortTermLufs: loudness.medianShortTermLufs };
     }

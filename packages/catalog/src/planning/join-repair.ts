@@ -17,11 +17,10 @@ import {
 import type { CatalogService } from "../service.ts";
 import {
   COMBINED_OVERLAP_EXCURSION_LU,
-  effectiveLowHandoverFrac,
-  predictCombinedOverlapExcursionLu,
+  placedOverlapExcursionLu,
   selectBestJoinCandidate,
 } from "./join-candidates.ts";
-import { buildJoinLoudnessProfile } from "./loudness-profile.ts";
+import { buildJoinLoudnessProfile, placedJoinGeometry } from "./loudness-profile.ts";
 import { artistKey } from "./shared.ts";
 import { buildEntries } from "./timeline.ts";
 
@@ -49,22 +48,11 @@ export function preScreenPlanJoinLoudness(
     const outSeries = service.loudnessSeriesFor(outgoing.trackId);
     const inSeries = service.loudnessSeriesFor(incoming.trackId);
     if (!outSeries || !inSeries) continue;
+    const geometry = placedJoinGeometry(outgoing, incoming, barMs);
     const profile = buildJoinLoudnessProfile({
       outgoingTrackId: outgoing.trackId,
       incomingTrackId: incoming.trackId,
-      outgoing: {
-        sourceStartMs: outgoing.sourceStartMs,
-        sourceEndMs: outgoing.sourceEndMs,
-        playbackRate: outgoing.playbackRate,
-      },
-      incoming: {
-        sourceStartMs: incoming.sourceStartMs,
-        sourceEndMs: incoming.sourceEndMs,
-        playbackRate: incoming.playbackRate,
-      },
-      overlapMs: transition.durationMs,
-      incomingNextOverlapMs: incoming.transitionToNext?.durationMs ?? 0,
-      barMs,
+      ...geometry,
       outgoingGainDb: outgoing.gainDb,
       incomingGainDb: incoming.gainDb,
       outgoingSeries: outSeries,
@@ -80,45 +68,15 @@ export function preScreenPlanJoinLoudness(
       };
     }
     if (transition.type === "phrase_mix" || transition.type === "bass_swap") {
-      const barCount =
-        typeof transition.parameters.barCount === "number" && transition.parameters.barCount >= 1
-          ? Math.round(transition.parameters.barCount)
-          : Math.max(1, Math.round(transition.durationMs / barMs));
-      const lowHandoverFrac = effectiveLowHandoverFrac({
-        barCount,
-        phraseShape:
-          transition.parameters.phraseShape === "complementary" ||
-          transition.parameters.phraseShape === "sequential" ||
-          transition.parameters.phraseShape === "landing"
-            ? transition.parameters.phraseShape
-            : null,
-        lowHandoverBar:
-          typeof transition.parameters.lowHandoverBar === "number"
-            ? transition.parameters.lowHandoverBar
-            : null,
-        mixInMs:
-          typeof transition.parameters.mixInMs === "number" ? transition.parameters.mixInMs : null,
-        incomingDropMs:
-          typeof transition.parameters.incomingDropMs === "number"
-            ? transition.parameters.incomingDropMs
-            : null,
-        barMs,
-        transitionType: transition.type,
-      });
-      const exc = predictCombinedOverlapExcursionLu({
-        outgoingSeries: outSeries,
-        incomingSeries: inSeries,
-        outgoingOverlapStartMs: profile.regions.outgoingOverlap.region.startMs,
-        outgoingOverlapEndMs: profile.regions.outgoingOverlap.region.endMs,
-        incomingOverlapStartMs: profile.regions.incomingOverlap.region.startMs,
-        incomingOverlapEndMs: profile.regions.incomingOverlap.region.endMs,
-        barCount,
-        outgoingSoloLufs: profile.regions.outgoingSolo.medianLufs,
-        incomingSoloLufs: profile.regions.incomingSolo.medianLufs,
-        outgoingGainDb: outgoing.gainDb,
-        incomingGainDb: incoming.gainDb,
-        lowHandoverFrac,
-      });
+      const exc = placedOverlapExcursionLu(
+        transition,
+        geometry.barMs,
+        profile,
+        outSeries,
+        inSeries,
+        outgoing.gainDb,
+        incoming.gainDb,
+      );
       if (exc != null && Math.abs(exc) > COMBINED_OVERLAP_EXCURSION_LU) {
         return {
           ok: false,
@@ -141,13 +99,18 @@ export function rebuildPlanWithExcludedJoinCandidate(
   planId: string,
   targetOrder: number,
   excludeKeys: ReadonlySet<string>,
-): { plan: SetPlanV1; chosenKey: string | null } | null {
+): { plan: SetPlanV1; chosenKey: string } | null {
   const stored = service.setPlans.findById(planId);
   if (!stored) return null;
   const entries = [...stored.plan.entries].sort((a, b) => a.order - b.order);
   const outEntry = entries[targetOrder];
   const inEntry = entries[targetOrder + 1];
   if (!outEntry || !inEntry || !outEntry.transitionToNext) return null;
+  if (
+    isJoinPinned(stored.plan, targetOrder, stored.plan.planningConstraints).pinned ||
+    outEntry.transitionToNext.parameters.alignmentInvalidated != null
+  )
+    return null;
   const orderedTracks = entries.map((e) => {
     const t = service.repository.findById(e.trackId);
     if (!t) throw new Error(`Track ${e.trackId} missing`);
@@ -156,16 +119,15 @@ export function rebuildPlanWithExcludedJoinCandidate(
   const existing = new Map<string, Partial<SetPlanEntry>>();
   for (let i = 0; i < entries.length; i += 1) {
     const e = entries[i]!;
+    // Prior trims override the newly selected window in buildEntries. Release
+    // just the two edges owned by this join, preserving both neighboring joins.
+    const prior: Partial<SetPlanEntry> = { ...e };
     if (i === targetOrder) {
-      // Drop ONLY targetOrder's transition so buildEntries re-selects its
-      // window candidate with excludeKeys while preserving gain/rate pins.
-      existing.set(e.trackId, {
-        ...e,
-        transitionToNext: null,
-      });
-    } else {
-      existing.set(e.trackId, e);
+      prior.transitionToNext = null;
+      delete prior.sourceEndMs;
     }
+    if (i === targetOrder + 1) delete prior.sourceStartMs;
+    existing.set(e.trackId, prior);
   }
   const excludeCandidateKeysByPair = new Map<string, ReadonlySet<string>>([
     [`${outEntry.trackId}->${inEntry.trackId}`, excludeKeys],
@@ -179,17 +141,15 @@ export function rebuildPlanWithExcludedJoinCandidate(
     }),
     stored.plan.targetBpm,
   );
+  const nextChosen = rebuilt[targetOrder]?.transitionToNext?.parameters.candidateChosenKey;
+  if (typeof nextChosen !== "string" || excludeKeys.has(nextChosen)) return null;
   const updatedPlan: SetPlanV1 = {
     ...stored.plan,
     entries: rebuilt,
     updatedAt: new Date().toISOString(),
   };
   service.setPlans.save(updatedPlan, stored.seed, stored.explanation);
-  const nextChosen = rebuilt[targetOrder]?.transitionToNext?.parameters.candidateChosenKey;
-  return {
-    plan: updatedPlan,
-    chosenKey: typeof nextChosen === "string" ? nextChosen : null,
-  };
+  return { plan: updatedPlan, chosenKey: nextChosen };
 }
 
 export type JoinRepairProposal =
@@ -435,11 +395,17 @@ export async function proposeJoinRepair(
         replaceIndex > 0
           ? service.repository.findById(sortedEntries[replaceIndex - 1]!.trackId)
           : null;
+      const following = sortedEntries[replaceIndex + 1];
+      const nextTrack = following ? service.repository.findById(following.trackId) : null;
       const candidates = service.repository
         .listAll()
         .filter((t) => {
           if (t.fileMissing || usedTrackIds.has(t.id)) return false;
-          if (t.tags.includes("unmixable") || (t.rating != null && t.rating < 2)) return false;
+          if (
+            t.tags.some((tag) => tag.toLowerCase() === "unmixable") ||
+            (t.rating != null && t.rating < 2)
+          )
+            return false;
           const fam = recordingFamilyKeyFrom({
             artist: t.artist,
             artistCanonical: t.artistCanonical,
@@ -449,8 +415,10 @@ export async function proposeJoinRepair(
           const aKey = artistKey(t);
           if (aKey && neighborArtists.has(aKey)) return false;
           if (
-            prevTrack &&
-            !isConservativeHarmonic(harmonicRelation(prevTrack.camelotKey, t.camelotKey))
+            (prevTrack &&
+              !isConservativeHarmonic(harmonicRelation(prevTrack.camelotKey, t.camelotKey))) ||
+            (nextTrack &&
+              !isConservativeHarmonic(harmonicRelation(t.camelotKey, nextTrack.camelotKey)))
           ) {
             return false;
           }
@@ -686,6 +654,10 @@ export async function attemptWorkflowLoudnessWindowRepair(input: {
   if (!entry || !transition) {
     return { scheduled: false, reason: "failing join has no editable transition" };
   }
+  const pin = isJoinPinned(basePlan, failingOrder, row.brief);
+  if (pin.pinned || transition.parameters.alignmentInvalidated != null) {
+    return { scheduled: false, reason: pin.reason ?? "join has manually edited windows" };
+  }
 
   let lastReason = "no window alternative verified";
 
@@ -699,15 +671,21 @@ export async function attemptWorkflowLoudnessWindowRepair(input: {
     if (typeof initialKey === "string") excluded.add(initialKey);
     for (let alt = 0; alt < REPAIR_MAX_ALTERNATIVES_PER_JOIN; alt += 1) {
       restoreSnapshot();
-      const rebuilt = rebuildPlanWithExcludedJoinCandidate(
-        service,
-        row.planId!,
-        failingOrder,
-        new Set(excluded),
-      );
-      if (!rebuilt || !rebuilt.chosenKey || excluded.has(rebuilt.chosenKey)) {
+      let rebuilt;
+      try {
+        rebuilt = rebuildPlanWithExcludedJoinCandidate(
+          service,
+          row.planId!,
+          failingOrder,
+          excluded,
+        );
+      } catch (error) {
+        if (!(error instanceof Error) || !/native body|Invalid rate-region/.test(error.message))
+          throw error;
+        lastReason = error.message;
         break;
       }
+      if (!rebuilt) break;
       excluded.add(rebuilt.chosenKey);
       const validation = await service.validateSavedSetPlan(row.planId!);
       if (!validation.valid || !validation.renderReadiness?.ready) {
@@ -756,10 +734,10 @@ export async function attemptWorkflowLoudnessWindowRepair(input: {
   // 2. Fallback: overlap-length adjustments (8 bars, 16 bars, half-duration),
   // pre-screened by stored loudness curves and strictly requiring preview pass.
   restoreSnapshot();
-  const barMs =
-    basePlan.targetBpm != null && basePlan.targetBpm > 0
-      ? (4 * 60_000) / basePlan.targetBpm
-      : (4 * 60_000) / 174;
+  const fallbackBarMs = basePlan.targetBpm ? (4 * 60_000) / basePlan.targetBpm : (4 * 60_000) / 174;
+  const barMs = incomingEntry
+    ? placedJoinGeometry(entry, incomingEntry, fallbackBarMs).barMs
+    : fallbackBarMs;
   const maxOverlap = Math.min(
     entry.sourceEndMs - entry.sourceStartMs - 2_000,
     incomingEntry

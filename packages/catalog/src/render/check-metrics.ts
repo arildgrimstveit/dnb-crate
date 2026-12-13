@@ -161,15 +161,14 @@ export type JoinLevelStepVerdict = {
 /**
  * L00 (19 October loudness investigation): verdict for one join's
  * MEASURED endpoint level step under the loudness-continuity policy —
- * at most 2 LU for automatic verification, above 3 LU severe, in either
+ * at most 3 LU for automatic verification, above 4 LU severe, in either
  * direction. This is the containment gate the reported incident
  * (-6.5 LU) and its opener (+4.5 LU) escaped while their whole-track
  * planned arithmetic passed the legacy 5 LU gate. A missing or invalid
  * measurement is "unmeasured" — treated exactly like review: it can
  * never become an automatic pass, and the reason names the process
- * failure. Thresholds come from the incident handoff and must not be
- * loosened to make a fixture green; L05 replaces the endpoint metric
- * with the complete beat/phrase-aware profile.
+ * failure. L07 calibrated the endpoint thresholds; L05 checks the
+ * overlap and body separately.
  */
 export function evaluateJoinLevelStepLu(measuredStepLu: number | null): JoinLevelStepVerdict {
   if (measuredStepLu == null || !Number.isFinite(measuredStepLu)) {

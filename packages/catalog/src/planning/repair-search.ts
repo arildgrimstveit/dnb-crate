@@ -16,6 +16,13 @@ export function repairSequence(input: {
 }) {
   const limit = input.maxEvaluations ?? 800;
   const optionalLimit = input.optionalLimit ?? 12;
+  // An infeasible closer may be missing from the initial draft. Allow that
+  // prefix into the search, but never put a track after the closer or mark
+  // an unfinished prefix ready.
+  const required = new Set(input.required);
+  if (input.end) required.add(input.end);
+  const lastInsertion = (ids: string[]) =>
+    ids.length - (input.end && ids.at(-1) === input.end ? 1 : 0);
   let evaluations = 0;
   let invalid = 0;
   const rejectionCounts: Record<string, number> = {};
@@ -45,7 +52,7 @@ export function repairSequence(input: {
     if (
       new Set(ids).size !== ids.length ||
       (input.start && ids[0] !== input.start) ||
-      (input.end && ids.at(-1) !== input.end) ||
+      (input.end && ids.includes(input.end) && ids.at(-1) !== input.end) ||
       input.units.some(
         (unit) =>
           unit.length > 1 &&
@@ -60,7 +67,7 @@ export function repairSequence(input: {
     return {
       ids,
       duration,
-      missing: [...input.required].filter((id) => !ids.includes(id)).length,
+      missing: [...required].filter((id) => !ids.includes(id)).length,
       distance: Math.max(input.minDurationMs - duration, duration - input.maxDurationMs, 0),
       musical: input.musicalScore?.(ids) ?? 0,
     };
@@ -71,7 +78,7 @@ export function repairSequence(input: {
   };
   const canPlace = (unit: string[], ids: string[]) => {
     const firstPosition = input.start ? 1 : 0;
-    const lastPosition = ids.length - (input.end ? 1 : 0);
+    const lastPosition = lastInsertion(ids);
     for (let pos = firstPosition; pos <= lastPosition; pos++) {
       if (neighborsOk(ids[pos - 1], unit[0]) && neighborsOk(unit.at(-1), ids[pos])) return true;
     }
@@ -81,7 +88,7 @@ export function repairSequence(input: {
     if (canPlace(missingUnit, ids)) return true;
     if (!input.compatible) return true;
     return input.units
-      .filter((unit) => !unit.some((id) => input.required.has(id)))
+      .filter((unit) => !unit.some((id) => required.has(id)))
       .some(
         (opt) =>
           ids.some((id) => input.compatible!(id, opt[0]!)) &&
@@ -105,7 +112,7 @@ export function repairSequence(input: {
   let frontier = first ? [first] : [];
   const ready = (state: State) => state.missing === 0 && state.distance === 0;
   const missingAtBase = input.units.filter(
-    (unit) => unit.some((id) => input.required.has(id)) && !unit.every((id) => base.includes(id)),
+    (unit) => unit.some((id) => required.has(id)) && !unit.every((id) => base.includes(id)),
   );
   let harmonicGap = false;
   if (
@@ -131,13 +138,13 @@ export function repairSequence(input: {
     for (const state of frontier) {
       const stateLimit = Math.min(limit, evaluations + 200);
       const absent = input.units.filter((unit) => unit.every((id) => !state.ids.includes(id)));
-      const missingUnits = absent.filter((unit) => unit.some((id) => input.required.has(id)));
+      const missingUnits = absent.filter((unit) => unit.some((id) => required.has(id)));
       const optional = rankOptionals(
-        absent.filter((unit) => !unit.some((id) => input.required.has(id))),
+        absent.filter((unit) => !unit.some((id) => required.has(id))),
         state.ids,
       ).slice(0, optionalLimit);
       const firstPosition = input.start ? 1 : 0;
-      const lastPosition = state.ids.length - (input.end ? 1 : 0);
+      const lastPosition = lastInsertion(state.ids);
       // Replacing a short optional span can free both harmonic/artist boundaries at once.
       // Required material is never removed to make room for another required chain.
       for (const unit of missingUnits) {
@@ -147,7 +154,7 @@ export function repairSequence(input: {
             pos + count <= lastPosition && evaluations < stateLimit;
             pos++
           ) {
-            if (state.ids.slice(pos, pos + count).some((id) => input.required.has(id))) continue;
+            if (state.ids.slice(pos, pos + count).some((id) => required.has(id))) continue;
             offer([...state.ids.slice(0, pos), ...unit, ...state.ids.slice(pos + count)]);
             if (best && ready(best)) break;
           }
@@ -157,8 +164,9 @@ export function repairSequence(input: {
       }
       if (best && ready(best)) break;
       // Finish optional offers for this state so musical ranking can choose among ready repairs.
-      const optionalWork = missingUnits.length ? missingUnits : optional;
-      for (const unit of optionalWork) {
+      // Missing units were already offered at every position above. A legal
+      // bridge can be optional even when the destination is required.
+      for (const unit of optional) {
         for (let pos = firstPosition; pos <= lastPosition && evaluations < stateLimit; pos++) {
           offer([...state.ids.slice(0, pos), ...unit, ...state.ids.slice(pos)]);
         }
@@ -167,7 +175,7 @@ export function repairSequence(input: {
       // Removing/replacing an optional track may open a blocked chain boundary.
       for (let pos = firstPosition; pos < state.ids.length && evaluations < stateLimit; pos++) {
         const id = state.ids[pos]!;
-        if (input.required.has(id) || id === input.end) continue;
+        if (required.has(id)) continue;
         const without = state.ids.filter((_, index) => index !== pos);
         offer(without);
         for (const unit of [...missingUnits, ...optional]) {
@@ -195,7 +203,7 @@ export function repairSequence(input: {
             : evaluations >= limit
               ? "budget-exhausted"
               : "no-improvement",
-      missingRequired: best?.missing ?? input.required.size,
+      missingRequired: best?.missing ?? required.size,
       durationDistanceMs: best?.distance ?? null,
       musicalScore: best?.musical ?? null,
     },

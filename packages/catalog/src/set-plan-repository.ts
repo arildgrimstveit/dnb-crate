@@ -279,16 +279,23 @@ export class SetPlanRepository {
     return result.changes > 0;
   }
 
-  /** R7: the automatic variety history pages by ELIGIBILITY in SQL — the
-   * entry-count filter runs inside the query, so a run of short drafts can
-   * never hide older qualifying plans the way a raw page + filter did. */
+  /** A verified short mix is listening history too. Do not admit short drafts
+   * or a subsequent edit on the strength of an earlier workflow's verdict. */
   listEligibleForHistory(minEntryCount: number, limitRaw?: number): SetPlanSummary[] {
     const limit = Math.min(limitRaw ?? VARIETY_AUTO_HISTORY_SCAN, SET_PLAN_LIST_LIMIT_MAX);
     const rows = this.db
       .prepare(
-        `SELECT p.*, (SELECT COUNT(*) FROM set_plan_entries e WHERE e.set_plan_id = p.id) AS entry_count
-         FROM set_plans p
+        `WITH verified AS (
+           SELECT json_extract(data_json, '$.planId') AS plan_id,
+                  MAX(json_extract(data_json, '$.updatedAt')) AS completed_at
+           FROM mix_workflows
+           WHERE status = 'succeeded' AND json_extract(data_json, '$.result.verified') = 1
+           GROUP BY plan_id
+         )
+         SELECT p.*, (SELECT COUNT(*) FROM set_plan_entries e WHERE e.set_plan_id = p.id) AS entry_count
+         FROM set_plans p LEFT JOIN verified v ON v.plan_id = p.id
          WHERE (SELECT COUNT(*) FROM set_plan_entries e WHERE e.set_plan_id = p.id) >= ?
+            OR v.completed_at >= p.updated_at
          ORDER BY p.updated_at DESC, p.id DESC LIMIT ?`,
       )
       .all(minEntryCount, limit) as Array<PlanRow & { entry_count: number }>;

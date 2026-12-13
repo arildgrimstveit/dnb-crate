@@ -12,11 +12,16 @@ import {
   windowShortTermLoudness,
   type GridPhaseInterval,
   type PhraseBarCount,
+  type SetPlanEntry,
 } from "@dnb-crate/domain";
 
 import { localTimingConfidence, pairLocalTimingConfidence } from "./local-timing.ts";
 
-import { buildJoinLoudnessProfile, type ProfileSeries } from "./loudness-profile.ts";
+import {
+  buildJoinLoudnessProfile,
+  type JoinLoudnessProfile,
+  type ProfileSeries,
+} from "./loudness-profile.ts";
 import { predictJoinResidualMs } from "./predicted-residual.ts";
 import { isEnergyDeathContinuity, structuralGrooveConflict } from "./shared.ts";
 import {
@@ -86,7 +91,7 @@ export type JoinCandidateMemo = Map<string, JoinCandidateSelection>;
 /**
  * Check whether ANY pair of static gains within `[-6, +3] dB` capped by each
  * deck's true peak ceiling (`0 - truePeakDb`) can keep the local handover
- * step `|(inSolo + gIn) - (outSolo + gOut)| <= 2.0 LU`.
+ * step inside the verification budget, reserving the solver's rounding margin.
  */
 export function pairLoudnessFeasible(input: {
   outgoingSoloLufs: number | null;
@@ -301,6 +306,57 @@ export function predictCombinedOverlapExcursionLu(input: {
     }
   }
   return measuredBars === 0 ? null : Number(worst.toFixed(2));
+}
+
+/** Shared final-window check for strict selection and repair. The pair search
+ * used provisional gains and may have preceded a window shift. */
+export function placedOverlapExcursionLu(
+  transition: NonNullable<SetPlanEntry["transitionToNext"]>,
+  barMs: number,
+  profile: JoinLoudnessProfile,
+  outgoingSeries: ProfileSeries,
+  incomingSeries: ProfileSeries,
+  outgoingGainDb: number,
+  incomingGainDb: number,
+) {
+  const {
+    barCount: bars,
+    phraseShape,
+    lowHandoverBar,
+    mixInMs,
+    incomingDropMs,
+  } = transition.parameters;
+  const barCount =
+    typeof bars === "number" && bars >= 1
+      ? Math.round(bars)
+      : Math.max(1, Math.round(transition.durationMs / barMs));
+  const lowHandoverFrac = effectiveLowHandoverFrac({
+    barCount,
+    barMs,
+    transitionType: transition.type,
+    phraseShape:
+      phraseShape === "complementary" || phraseShape === "sequential" || phraseShape === "landing"
+        ? phraseShape
+        : null,
+    lowHandoverBar: typeof lowHandoverBar === "number" ? lowHandoverBar : null,
+    mixInMs: typeof mixInMs === "number" ? mixInMs : null,
+    incomingDropMs: typeof incomingDropMs === "number" ? incomingDropMs : null,
+  });
+  const { outgoingOverlap, incomingOverlap, outgoingSolo, incomingSolo } = profile.regions;
+  return predictCombinedOverlapExcursionLu({
+    outgoingSeries,
+    incomingSeries,
+    barCount,
+    outgoingGainDb,
+    incomingGainDb,
+    lowHandoverFrac,
+    outgoingOverlapStartMs: outgoingOverlap.region.startMs,
+    outgoingOverlapEndMs: outgoingOverlap.region.endMs,
+    incomingOverlapStartMs: incomingOverlap.region.startMs,
+    incomingOverlapEndMs: incomingOverlap.region.endMs,
+    outgoingSoloLufs: outgoingSolo.medianLufs,
+    incomingSoloLufs: incomingSolo.medianLufs,
+  });
 }
 
 function memoKey(
@@ -633,13 +689,16 @@ export function selectBestJoinCandidate(
   // Mirror pickHandoffCandidate: prefer 16/32-bar blends over 8-bar within the
   // same feasibility tier; 8-bar only wins when longer overlaps fail a gate.
   const longSurvivors = tierSurvivors.filter((c) => c.window.barCount >= 16);
-  const survivors = longSurvivors.length > 0 ? longSurvivors : tierSurvivors;
+  const preferred = longSurvivors.length > 0 ? longSurvivors : tierSurvivors;
+  // In tier 2, keep the musical ranking and seeded draw inside one fixed
+  // excursion band. Pairwise epsilon comparisons are not transitive.
+  const excursion = (c: Evaluated) => Math.abs(c.combinedOverlapExcursionLu ?? 0);
+  const maxExcursion =
+    tier1.length === 0 && tier2.length > 0
+      ? Math.min(...preferred.map(excursion)) + 0.25
+      : Infinity;
+  const survivors = preferred.filter((c) => excursion(c) <= maxExcursion);
   survivors.sort((a, b) => {
-    if (tier1.length === 0 && tier2.length > 0) {
-      const ea = Math.abs(a.combinedOverlapExcursionLu ?? 0);
-      const eb = Math.abs(b.combinedOverlapExcursionLu ?? 0);
-      if (Math.abs(ea - eb) > 0.25) return ea - eb;
-    }
     return b.score - a.score || b.window.mixOutMs - a.window.mixOutMs || a.key.localeCompare(b.key);
   });
 

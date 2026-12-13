@@ -141,6 +141,7 @@ export const PLANNER_MIN_POOL_ESTIMATE = 16;
 export const PLANNER_OPENER_ATTEMPTS = 3;
 export const VARIETY_REPEATED_TRACK_COST = 8;
 export const VARIETY_REPEATED_PAIR_COST = 4;
+export const VARIETY_REPEATED_OPENER_COST = 6;
 /** How many of the most recent plans feed the automatic variety history
  * when a brief doesn't name explicit reference plans. Without this, every
  * name+seed mix plans against zero history and the highest-scoring
@@ -148,10 +149,8 @@ export const VARIETY_REPEATED_PAIR_COST = 4;
  * Pendulum appeared in 16/16 recent plans, 178 of 252 library artists
  * in none. */
 export const VARIETY_RECENT_PLAN_WINDOW = 6;
-/** A plan must have at least this many entries to qualify as variety
- * history (F8/R7): short drafts and experiments do not represent what the
- * owner actually listened to. Applied in SQL BEFORE the scan window so a
- * run of drafts cannot hide older qualifying history. */
+/** Shorter plans only qualify after a verified mix workflow. Applied in SQL
+ * before the scan window so drafts cannot hide older qualifying history. */
 export const VARIETY_HISTORY_MIN_ENTRIES = 8;
 /** How deep the automatic variety history looks through ELIGIBLE plans
  * (F8/R7): the eligibility filter (VARIETY_HISTORY_MIN_ENTRIES) runs in

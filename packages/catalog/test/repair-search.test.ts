@@ -1,6 +1,25 @@
 import { expect, it } from "vitest";
 import { repairSequence } from "../src/planning/repair-search.ts";
 
+it("can insert a bridge to an initially unreachable pinned closer", () => {
+  const result = repairSequence({
+    initial: ["8A"],
+    units: [["8A"], ["9A"], ["10A"]],
+    required: new Set(["8A", "10A"]),
+    start: "8A",
+    end: "10A",
+    minDurationMs: 290,
+    maxDurationMs: 310,
+    compatible: (a, b) => parseInt(b) === parseInt(a) + 1,
+    evaluate: (ids) =>
+      ids.some((id, i) => i && parseInt(id) !== parseInt(ids[i - 1]!) + 1)
+        ? "HARMONY"
+        : ids.length * 100,
+  });
+  expect(result.ids).toEqual(["8A", "9A", "10A"]);
+  expect(result.diagnostics.status).toBe("ready");
+});
+
 it("places a complete required chain by replacing optional material and preserves boundaries", () => {
   const result = repairSequence({
     initial: ["start", "bad1", "bad2", "end"],

@@ -28,7 +28,29 @@ import { evaluateJoinLevelStepLu } from "../render/check-metrics.ts";
  */
 
 /** L03: bump when the region math or prediction rules change. */
-export const LOUDNESS_PROFILE_POLICY_VERSION = 1;
+export const LOUDNESS_PROFILE_POLICY_VERSION = 2;
+
+/** Use the placed overlap clock, like render:check. Most briefs have no
+ * global target BPM; that doesn't mean every overlap runs at 174. */
+export function placedJoinGeometry(
+  outgoing: SetPlanEntry,
+  incoming: SetPlanEntry,
+  fallbackBarMs: number | null,
+) {
+  const overlapMs = outgoing.transitionToNext?.durationMs ?? 0;
+  const bars = outgoing.transitionToNext?.parameters.barCount;
+  const barMs =
+    typeof bars === "number" && bars > 0 && overlapMs > 0
+      ? overlapMs / bars
+      : (fallbackBarMs ?? (4 * 60_000) / 174);
+  return {
+    outgoing,
+    incoming,
+    overlapMs,
+    barMs,
+    incomingNextOverlapMs: incoming.transitionToNext?.durationMs ?? 0,
+  };
+}
 
 /** L05 anchor rule: aim for 8 bars of clean material per side... */
 export const PROFILE_SOLO_BARS_AIM = 8;
@@ -355,19 +377,7 @@ export function buildResolvedJoinLoudness(
   const profile = buildJoinLoudnessProfile({
     outgoingTrackId: outgoing.trackId,
     incomingTrackId: incoming.trackId,
-    outgoing: {
-      sourceStartMs: outgoing.sourceStartMs,
-      sourceEndMs: outgoing.sourceEndMs,
-      playbackRate: outgoing.playbackRate,
-    },
-    incoming: {
-      sourceStartMs: incoming.sourceStartMs,
-      sourceEndMs: incoming.sourceEndMs,
-      playbackRate: incoming.playbackRate,
-    },
-    overlapMs: transition.durationMs,
-    incomingNextOverlapMs: incoming.transitionToNext?.durationMs ?? null,
-    barMs: context.barMs,
+    ...placedJoinGeometry(outgoing, incoming, context.barMs),
     outgoingGainDb: outgoing.gainDb,
     incomingGainDb: incoming.gainDb,
     outgoingSeries: context.outgoingSeries,
@@ -422,6 +432,7 @@ export function buildResolvedJoinLoudness(
  * after shifts rather than carrying over old scores").
  */
 export function profileIdentityKey(input: {
+  barMs?: number | null;
   outgoingTrackId: string;
   incomingTrackId: string;
   outgoing: ProfileDeck;
@@ -435,6 +446,7 @@ export function profileIdentityKey(input: {
 }): string {
   return JSON.stringify({
     v: LOUDNESS_PROFILE_POLICY_VERSION,
+    barMs: input.barMs ?? null,
     out: [
       input.outgoingTrackId,
       Math.round(input.outgoing.sourceStartMs),

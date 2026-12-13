@@ -239,7 +239,8 @@ export function scoreCandidate(
       : 0;
   const exploration = hashSeed(ctx.seed, candidate.id) * clamp01(ctx.explorationWeight);
   const artistKey = candidateArtistKey;
-  const recentWindow = ctx.recentArtistIds.slice(-Math.max(ctx.artistRepeatSpacing, 0));
+  const recentWindow =
+    ctx.artistRepeatSpacing > 0 ? ctx.recentArtistIds.slice(-ctx.artistRepeatSpacing) : [];
   const repeatedArtist =
     artistKey !== null &&
     recentWindow.some((item) => item !== null && normalizePersonName(item) === artistKey)

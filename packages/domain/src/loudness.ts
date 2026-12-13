@@ -581,7 +581,7 @@ export function solveSequenceGains(
   //   1. the AIM phase pulls every join step toward the 1 LU product
   //      target where the bounds allow (bounded movement, never outside
   //      the feasible intervals);
-  //   2. the BUDGET phase re-asserts the 2 LU hard constraints, so any
+  //   2. the BUDGET phase re-asserts the configured hard constraints, so any
   //      aim movement that strained a NEIGHBORING join is repaired
   //      before the final check.
   const knownBodies = entries

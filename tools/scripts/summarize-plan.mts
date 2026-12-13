@@ -1,4 +1,5 @@
 import { createCatalogRuntime } from "../../packages/catalog/src/index.ts";
+import { planDurationMs } from "../../packages/catalog/src/planning/timeline.ts";
 import { camelotDistance, harmonicRelation, loadConfig } from "../../packages/domain/src/index.ts";
 
 const planId = process.argv[2];
@@ -6,7 +7,12 @@ if (!planId) {
   throw new Error("usage: summarize-plan.mts <planId>");
 }
 const runtime = createCatalogRuntime(loadConfig(), undefined, { passive: true });
-const plan = runtime.service.getSetPlan(planId);
+const stored = runtime.setPlans.findById(planId);
+if (!stored) {
+  await runtime.close();
+  throw new Error(`Plan not found: ${planId}`);
+}
+const { plan, explanation } = stored;
 const tracks = new Map(runtime.repository.listAll().map((track) => [track.id, track]));
 const rows = plan.entries.map((entry, index) => {
   const track = tracks.get(entry.trackId);
@@ -36,10 +42,7 @@ const rows = plan.entries.map((entry, index) => {
       : null,
   };
 });
-const last = plan.entries.at(-1);
-const durationMs = last
-  ? last.timelineStartMs + (last.sourceEndMs - last.sourceStartMs) / last.playbackRate
-  : 0;
+const durationMs = planDurationMs(plan.entries, plan);
 await runtime.close();
 console.log(
   JSON.stringify(
@@ -48,6 +51,15 @@ console.log(
       name: plan.name,
       tracks: rows.length,
       durationMs: Math.round(durationMs),
+      selection: {
+        seed: explanation.seed,
+        historyMode: explanation.variety?.historyMode,
+        referencePlans: explanation.variety?.referencePlanIds.length,
+        repeatedTracks: explanation.variety?.repeatedTracks,
+        repeatedPairs: explanation.variety?.repeatedPairs,
+        openerSearch: explanation.openerSearch,
+        edited: explanation.edited,
+      },
       keyed: rows.filter((row) => row.key).length,
       keyClashJoins: rows.filter((row) => row.keyClash).length,
       rows,

@@ -28,9 +28,10 @@ import type { PhraseBarCount } from "../constants.ts";
  * carries L01 provenance; planning behavior changed (sequence-solver
  * adjusted gains after placement, L04). Existing stamped contracts
  * remain readable (the loudness block is additive-optional) — the bump
- * marks NEW resolutions so provenance stays attributable.
+ * marks NEW resolutions so provenance stays attributable. Version 3 uses
+ * the placed bar clock and evaluates excursions under solved gains.
  */
-export const JOIN_RESOLUTION_POLICY_VERSION = 2;
+export const JOIN_RESOLUTION_POLICY_VERSION = 3;
 
 export const phraseBarCountSchema = z.union([
   z.literal(8),

@@ -53,7 +53,7 @@ export type PlanningPool = {
 };
 
 /** Filter the catalog into the planning pool: file/exclusion/rating/BPM/
- * descriptor/genre filters with bounded relaxation, the pool-too-small stop,
+ * descriptor/genre filters with bounded relaxation, phase-suspect screening,
  * and pin readmission for required tracks and named start/end. */
 export function buildPlanningPool(
   catalog: Track[],
@@ -165,10 +165,7 @@ export function buildPlanningPool(
       // 60-140 ms join misalignments - the stored-grid residual AND the
       // deck-probe verifier agreed). Aligned blends on such grids flamed.
       // Confidence-aware: only exclude when the base-eligible non-suspect
-      // supply can actually host a working pool - STRICTLY more than
-      // PLANNER_POOL_MIN_TRACKS, so dropping suspects can never leave a
-      // pool the later guard immediately rejects (the exactly-at-threshold
-      // interaction, S6).
+      // supply exceeds the reserve threshold (S6).
       if (analysis?.descriptors?.gridPhaseSuspect === true) {
         suspectIds.add(track.id);
         continue;
@@ -208,11 +205,7 @@ export function buildPlanningPool(
     }
     rejected.push({ trackId: "pool", title: "pool", reason: "POOL_RELAXED" });
   }
-  if (pool.length <= PLANNER_POOL_MIN_TRACKS && catalog.length > PLANNER_POOL_MIN_TRACKS) {
-    rejected.push({ trackId: "pool", title: "pool", reason: "POOL_TOO_SMALL" });
-    pool = [];
-  }
-
+  // Even a small filtered crate can fill a short brief. Let the timeline decide.
   const byId = new Map(pool.map((track) => [track.id, track]));
   // Explicit pins — required tracks, locked transition ends, and the named
   // start/end — override brief filters. Naming a closer must survive a

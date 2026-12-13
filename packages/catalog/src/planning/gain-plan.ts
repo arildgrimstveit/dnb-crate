@@ -12,6 +12,7 @@ import {
 import {
   buildJoinLoudnessProfile,
   buildResolvedJoinLoudness,
+  placedJoinGeometry,
   type JoinLoudnessProfile,
   type ProfileDeck,
   type ProfileSeries,
@@ -285,26 +286,9 @@ export function applySequenceGainsToEntries(
       },
     };
   }
-  const joins: GainPlanJoin[] = list.slice(0, -1).map((outgoing, index) => {
-    const incoming = list[index + 1]!;
-    return {
-      outgoing: {
-        trackId: outgoing.trackId,
-        sourceStartMs: outgoing.sourceStartMs,
-        sourceEndMs: outgoing.sourceEndMs,
-        playbackRate: outgoing.playbackRate,
-      },
-      incoming: {
-        trackId: incoming.trackId,
-        sourceStartMs: incoming.sourceStartMs,
-        sourceEndMs: incoming.sourceEndMs,
-        playbackRate: incoming.playbackRate,
-      },
-      overlapMs: outgoing.transitionToNext?.durationMs ?? 0,
-      incomingNextOverlapMs: incoming.transitionToNext?.durationMs ?? 0,
-      barMs: context.barMs,
-    };
-  });
+  const joins = list
+    .slice(0, -1)
+    .map((outgoing, index) => placedJoinGeometry(outgoing, list[index + 1]!, context.barMs));
   const result = planSequenceGains({
     entries: list.map((entry) => ({
       entryId: entry.id,

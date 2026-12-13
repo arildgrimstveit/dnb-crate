@@ -15,6 +15,10 @@ import {
   type SonicDescriptors,
 } from "@dnb-crate/domain";
 import { relaxDescriptorFilters } from "../src/planning/pool.ts";
+import { compilePlanningConstraints } from "../src/planning/constraints.ts";
+import { choosePlan } from "../src/planning/plan-choice.ts";
+import { constantSeries } from "../src/planning/loudness-profile.ts";
+import { makeSelectionQualityCheck } from "../src/planning/selection.ts";
 import { validateSetPlan } from "../src/planning/validate.ts";
 import {
   analysisToTimeline,
@@ -192,6 +196,136 @@ function stubDescriptors(
 }
 
 describe("set planning", () => {
+  it("prefers a clean complete route to a shaky join, but never substitutes a partial route", () => {
+    const catalog = runtime();
+    for (const artist of ["A", "B", "C"]) {
+      const id = seedTrack(catalog, { title: artist, artist, bpm: 174, camelot: "8A" });
+      stubDescriptors(catalog, id, { energy: 0.6 });
+    }
+    const result = catalog.service.createSetPlan({ name: "Routes", targetDurationMs: 390_000 });
+    const clean = {
+      plan: result.plan,
+      explanation: result.explanation,
+      partial: result.partial,
+      partialReasons: [],
+    };
+    const shaky = structuredClone(clean);
+    shaky.plan.entries[0]!.transitionToNext!.parameters.predictedResidualMs = 39;
+    expect(choosePlan(shaky, () => clean, [], true, 0.65).plan).toBe(clean.plan);
+    expect(choosePlan(shaky, () => ({ ...clean, partial: true }), [], true, 0.65).plan).toBe(
+      shaky.plan,
+    );
+  });
+
+  it("rotates a verified short mix, skips failed drafts and replays the frozen opener history", () => {
+    const catalog = runtime();
+    for (let i = 0; i < 12; i++) {
+      const id = seedTrack(catalog, {
+        title: `Short ${i}`,
+        artist: `DJ ${i}`,
+        bpm: 174,
+        camelot: "8A",
+      });
+      stubDescriptors(catalog, id, { energy: 0.6 });
+    }
+    const brief = { name: "Short", targetDurationMs: 390_000, seed: 101 };
+    const first = catalog.service.createSetPlan(brief);
+    expect(first.quality.readyForAudition).toBe(true);
+    expect(first.explanation.openerSearch).toBeUndefined();
+    expect(first.plan.entries.length).toBeLessThan(VARIETY_HISTORY_MIN_ENTRIES);
+    const workflow = catalog.workflows.start({ brief, requestToken: crypto.randomUUID() });
+    workflow.planId = first.plan.id;
+    workflow.status = "failed";
+    catalog.workflows.repository.save(workflow);
+    expect(catalog.service.createSetPlan(brief).explanation.variety?.referencePlanIds).toEqual([]);
+    workflow.status = "succeeded";
+    workflow.result = {
+      verified: true,
+      master: "master.flac",
+      listen: "listen.flac",
+      trackCount: first.plan.entries.length,
+      durationMs: 390_000,
+    };
+    catalog.workflows.repository.save(workflow);
+    const second = catalog.service.createSetPlan(brief);
+    expect(second.explanation.variety?.openerTrackIds).toEqual([first.plan.entries[0]!.trackId]);
+    expect(second.explanation.variety?.repeatedTracks).toBe(0);
+    expect(second.explanation.openerSearch).toHaveLength(2);
+    const off = catalog.service.createSetPlan({
+      ...brief,
+      variety: { history: "off", referencePlanIds: [] },
+    });
+    expect(planFingerprint(off.plan)).toBe(planFingerprint(first.plan));
+    const replay = catalog.service.createSetPlan({ ...brief, replayFromPlanId: second.plan.id });
+    expect(planFingerprint(replay.plan)).toBe(planFingerprint(second.plan));
+    expect(replay.explanation.variety?.openerTrackIds).toEqual([first.plan.entries[0]!.trackId]);
+  });
+
+  it("credits 8A → 9A → 10A without allowing a direct two-step jump", () => {
+    const catalog = runtime();
+    const ids = ["8A", "9A", "10A"].map((camelot) => {
+      const id = seedTrack(catalog, { title: camelot, artist: camelot, bpm: 174, camelot });
+      stubDescriptors(catalog, id, { energy: 0.6 });
+      return id;
+    });
+    const result = catalog.service.createSetPlan({
+      name: "Walk the wheel",
+      startTrackId: ids[0]!,
+      targetDurationMs: 390_000,
+      explorationWeight: 0,
+      qualityPolicy: "strict",
+    });
+    expect(result.plan.entries.map((e) => e.trackId)).toEqual(ids);
+    const bridge = result.explanation.selected[1]!;
+    expect(bridge.lookahead).toBeGreaterThan(0);
+    expect(bridge.score.components.recentlyUsed === 0).toBe(true);
+    expect(bridge.score.reasons).not.toContain("REPEATED_ARTIST");
+  });
+
+  it("recognizes recent families and ordered pairs across remixes without overruling pins", () => {
+    const catalog = runtime();
+    const [a, b, remix] = ["Opener", "Next", "Opener - Another Remix"].map((title, i) =>
+      seedTrack(catalog, { title, artist: i === 1 ? "Second" : "First", bpm: 174, camelot: "8A" }),
+    );
+    const brief = { name: "Family", targetDurationMs: 270_000, explorationWeight: 0 };
+    const first = createPlan(catalog, { ...brief, startTrackId: a!, endTrackId: b! });
+    const variety = { referencePlanIds: [first.plan.id], strength: 1 };
+    const repeat = createPlan(catalog, { ...brief, startTrackId: remix!, endTrackId: b!, variety });
+    expect(repeat.plan.entries.map((e) => e.trackId)).toEqual([remix, b]);
+    expect(repeat.explanation.variety).toMatchObject({ repeatedTracks: 2, repeatedPairs: 1 });
+    expect(repeat.explanation.selected[0]!.score.reasons).toContain("RECENT_MIX_OPENER");
+    const reverse = createPlan(catalog, {
+      ...brief,
+      startTrackId: b!,
+      endTrackId: remix!,
+      variety,
+    });
+    expect(reverse.explanation.variety?.repeatedPairs).toBe(0);
+    expect(reverse.explanation.selected[0]!.score.reasons).not.toContain("RECENT_MIX_OPENER");
+  });
+
+  it("can fill a short strict brief even when a larger catalog filters down to three tracks", () => {
+    const catalog = runtime();
+    const ids = Array.from({ length: 14 }, (_, i) => {
+      const id = seedTrack(catalog, {
+        title: `Tool ${i}`,
+        artist: `DJ ${i}`,
+        bpm: 174,
+        camelot: "9A",
+        rating: i < 3 ? 4 : 1,
+      });
+      stubDescriptors(catalog, id, { energy: 0.6 });
+      return id;
+    });
+    const result = catalog.service.createSetPlan({
+      name: "Small selection",
+      minRating: 2,
+      targetDurationMs: 390_000,
+      qualityPolicy: "strict",
+    });
+    expect(new Set(result.plan.entries.map((e) => e.trackId))).toEqual(new Set(ids.slice(0, 3)));
+  });
+
   it("diversifies against explicit mixes, persists the history and keeps hard requests", () => {
     const catalog = runtime();
     for (let i = 0; i < 12; i += 1)
@@ -779,9 +913,8 @@ describe("planner tempo matching", () => {
     expect(context!.geometry.outgoingRate).toBe(1);
     expect(context!.evidence.outgoingFingerprint).toBe("fp-alpha");
     expect(context!.schemaVersion).toBe(1);
-    // Bumped to 2 with the loudness-continuity work (predicted profiles
-    // frozen into contracts; planning behavior changed).
-    expect(context!.policyVersion).toBe(2);
+    // Version 3 resolves profile geometry from the placed overlap clock.
+    expect(context!.policyVersion).toBe(3);
     // Retired: the legacy flag is no longer stamped beside the contract.
     expect(params.recipeVersion).toBeUndefined();
   });
@@ -3216,7 +3349,7 @@ describe("resolved planning history is explicit and recorded (F8)", () => {
     const second = createPlan(catalog, { ...brief, name: "F8 history 2" });
     expect(second.explanation.variety?.historyMode).toBe("auto");
     expect(second.explanation.variety?.referencePlanIds).toEqual([first.plan.id]);
-    expect(second.explanation.variety?.policyVersion).toBe(1);
+    expect(second.explanation.variety?.policyVersion).toBe(2);
     expect(Object.keys(second.explanation.variety?.recentArtistUses ?? {}).length).toBeGreaterThan(
       0,
     );
@@ -4807,7 +4940,7 @@ describe("L04 sequence solver in plan creation (19 October incident)", () => {
     expect(contract).toBeDefined();
     expect(contract!.loudness).toBeDefined();
     const loudness = contract!.loudness!;
-    expect(loudness.policyVersion).toBe(1);
+    expect(loudness.policyVersion).toBe(2);
     expect(loudness.ungainedDifferenceLu).toBeCloseTo(-4, 1);
     // Under the solver-adjusted gains the predicted step is within the
     // budget — the frozen prediction and the entry gains are one
@@ -4817,6 +4950,61 @@ describe("L04 sequence solver in plan creation (19 October incident)", () => {
     expect(loudness.endpointVerdict.status).toBe("pass");
     expect(loudness.measurement.outgoingContentHash).toBe(`${a}-hash`);
     expect(loudness.measurement.incomingContentHash).toBe(`${b}-hash`);
+  });
+
+  it("checks the placed overlap under solved gains rather than vetoing a provisional pair estimate", () => {
+    const catalog = runtime();
+    const tracks = ["A", "B"].map((name) => {
+      const id = seedTrack(catalog, { title: name, artist: name, bpm: 160, camelot: "8A" });
+      stubDescriptors(catalog, id, {}, { bpm: 160, integratedLufs: -9 });
+      storeConstantSeries(catalog, id, -9);
+      return catalog.repository.findById(id)!;
+    });
+    const created = catalog.service.createSetPlan({
+      name: "Placed geometry",
+      startTrackId: tracks[0]!.id,
+      endTrackId: tracks[1]!.id,
+      targetDurationMs: 270_000,
+      qualityPolicy: "strict",
+    });
+    const entries = created.plan.entries;
+    const transition = entries[0]!.transitionToNext!;
+    const profile = catalog.service.getSetPlanLoudnessProfiles(created.plan.id).joins[0]!.profile;
+    const solo = profile.regions.incomingSolo.region;
+    expect(solo.endMs - solo.startMs).toBeCloseTo(8 * 1500, 0);
+    const analyses = new Map(tracks.map((t) => [t.id, catalog.service.toTimeline(t)!]));
+    const curves = new Map(
+      tracks.map((t) => [t.id, constantSeries(-9, { durationMs: t.durationMs, firstFrameMs: 0 })]),
+    );
+    const check = makeSelectionQualityCheck({
+      qualityPolicy: "strict",
+      compiled: compilePlanningConstraints([]),
+      recipeLookup: { listForPair: () => [] },
+      spacing: 1,
+      analyses,
+      rebuildEntriesOrNull: () => entries,
+      loudnessSeries: (id) => curves.get(id) ?? null,
+    });
+    transition.parameters.combinedOverlapExcursionLu = -3.5;
+    expect(check(tracks)).toBeNull();
+    transition.parameters.combinedOverlapExcursionLu = 0;
+    for (const [i, overlap] of [
+      profile.regions.outgoingOverlap,
+      profile.regions.incomingOverlap,
+    ].entries()) {
+      curves.set(
+        tracks[i]!.id,
+        constantSeries(-9, {
+          durationMs: tracks[i]!.durationMs,
+          firstFrameMs: 0,
+          segments: [
+            { fromMs: overlap.region.startMs, lufs: -20 },
+            { fromMs: overlap.region.endMs, lufs: -9 },
+          ],
+        }),
+      );
+    }
+    expect(check(tracks)).toBe("OVERLAP_EXCURSION");
   });
 
   it("leaves the contract's loudness block absent without stored series (unknown stays unknown)", () => {
@@ -5013,6 +5201,8 @@ describe("L04 sequence solver in plan creation (19 October incident)", () => {
     });
     const stale = catalog.service.toTimeline(track);
     expect(stale?.bodyShortTermLufs).toBeNull();
+    expect(catalog.service.loudnessSeriesFor(a)).toBeNull();
+    getLoudnessSpy.mockClear();
 
     // Matching DSP contentHash restores acceptance.
     catalog.analyses.setStage(a, "dsp", {
@@ -5025,5 +5215,6 @@ describe("L04 sequence solver in plan creation (19 October incident)", () => {
     const matched = catalog.service.toTimeline(track);
     expect(matched?.bodyShortTermLufs).toBe(-6);
     expect(getLoudnessSpy).not.toHaveBeenCalled();
+    expect(catalog.service.loudnessSeriesFor(a)?.medianShortTermLufs).toBe(-6);
   });
 });

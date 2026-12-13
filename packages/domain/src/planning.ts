@@ -200,7 +200,13 @@ export type RejectionExplanation = {
 };
 
 export type PlanExplanation = {
-  openerSearch?: Array<{ openerTrackId: string | null; durationMs: number }>;
+  openerSearch?: Array<{
+    openerTrackId: string | null;
+    durationMs: number;
+    partial?: boolean;
+    merit?: number;
+    weakestJoinPenalty?: number;
+  }>;
   /** Set when a structural edit changed track adjacencies (F7): the stored
    *  rankings below describe the pre-edit selection, and the changed joins
    *  were replanned — treat the rationale as stale until the next full plan. */
@@ -214,6 +220,8 @@ export type PlanExplanation = {
      *  "auto" from recent qualifying plans, "off" when disabled,
      *  "replay" when reusing a referenced plan's frozen context. */
     historyMode?: "auto" | "explicit" | "off" | "replay";
+    /** Frozen separately because pairs flatten plan boundaries. */
+    openerTrackIds?: string[];
     /** Auto mode: per-artist plan counts the artist-rotation penalty used. */
     recentArtistUses?: Record<string, number>;
     /** Version of the auto-history selection policy (eligibility and

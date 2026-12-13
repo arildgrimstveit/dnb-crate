@@ -253,6 +253,18 @@ export class AnalysisRepository {
       );
   }
 
+  /** A known DSP hash must match for both the scalar and curve planning reads.
+   * Backfill still needs the raw stored row to diagnose stale evidence. */
+  private matchesDspContent(trackId: string, contentHash: string | null): boolean {
+    const hash = this.getStage(trackId, "dsp")?.contentHash;
+    return hash == null || hash === contentHash;
+  }
+
+  getPlanningLoudness(trackId: string) {
+    const series = this.getLoudness(trackId);
+    return series && this.matchesDspContent(trackId, series.contentHash) ? series : null;
+  }
+
   /** P0.4: scalar-only read of the loudness summary — avoids reading and
    * JSON-parsing ~6,000 frame entries per track on every planning run just
    * to read `medianShortTermLufs` and `contentHash`. */
@@ -286,7 +298,7 @@ export class AnalysisRepository {
           measuredAt: string;
         }
       | undefined;
-    return row ?? null;
+    return row && this.matchesDspContent(trackId, row.contentHash) ? row : null;
   }
 
   getLoudness(trackId: string): (TimeIndexedLoudness & { contentHash: string | null }) | null {

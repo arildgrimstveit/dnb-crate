@@ -14,15 +14,14 @@ import { verifiesAppliedRecipe } from "./applied-recipe.ts";
 import { planSequenceGains } from "./gain-plan.ts";
 import {
   COMBINED_OVERLAP_EXCURSION_LU,
-  effectiveLowHandoverFrac,
-  predictCombinedOverlapExcursionLu,
+  placedOverlapExcursionLu,
   type JoinCandidateMemo,
 } from "./join-candidates.ts";
 import { buildEntries, playableMs, type TimelineAnalysis } from "./timeline.ts";
 import type { RecipeRecallLookup } from "./recall.ts";
 import type { CompiledPlanningConstraints } from "./constraints.ts";
 import { artistKey, isEnergyDeathContinuity } from "./shared.ts";
-import type { ProfileSeries } from "./loudness-profile.ts";
+import { placedJoinGeometry, type ProfileSeries } from "./loudness-profile.ts";
 
 export function hasShortPlayable(entries: SetPlanEntry[], tracks: Track[]): boolean {
   const durations = new Map(tracks.map((track) => [track.id, track.durationMs]));
@@ -177,6 +176,17 @@ export function makeSelectionQualityCheck(input: {
     }
     const recordings = tracks.flatMap((track) => (track.recordingKey ? [track.recordingKey] : []));
     if (new Set(recordings).size !== recordings.length) return "DUPLICATE_RECORDING";
+    // Most proposals cannot follow the last track. Eliminate those before
+    // baking phrase windows; recipes/exceptions still need full resolution.
+    const tail = tracks.at(-1)!;
+    const previous = tracks.at(-2)!;
+    const constraint = compiled.constraintFor(previous.id, tail.id);
+    if (
+      !constraint?.allowQualityException &&
+      constraint?.reuse !== "recipe" &&
+      !isConservativeHarmonic(harmonicRelation(previous.camelotKey, tail.camelotKey))
+    )
+      return "HARMONY";
     const entries = rebuildEntriesOrNull(tracks);
     if (!entries) {
       return "TIMELINE";
@@ -230,16 +240,6 @@ export function makeSelectionQualityCheck(input: {
       ) {
         return "PREDICTED_RESIDUAL";
       }
-      // W2.3: reject joins that still carry a predicted combined overlap
-      // excursion (> 3 LU hole/swell) even after candidate search tried all
-      // 32/16/8-bar exits/entries.
-      if (
-        (transition?.type === "phrase_mix" || transition?.type === "bass_swap") &&
-        typeof transition.parameters.combinedOverlapExcursionLu === "number" &&
-        Math.abs(transition.parameters.combinedOverlapExcursionLu) > COMBINED_OVERLAP_EXCURSION_LU
-      ) {
-        return "OVERLAP_EXCURSION";
-      }
       // Energy-death signature (2026-10 listening sessions): a chain whose
       // fade rides a dying outgoing tail while the drums never co-carry is
       // rejected before the track is ever selected.
@@ -276,6 +276,9 @@ export function makeSelectionQualityCheck(input: {
       }
       if (hasAnySeries) {
         const barMs = targetBpm != null && targetBpm > 0 ? (4 * 60_000) / targetBpm : null;
+        const joins = entries
+          .slice(0, -1)
+          .map((outgoing, i) => placedJoinGeometry(outgoing, entries[i + 1]!, barMs));
         const solved = planSequenceGains({
           entries: entries.map((entry) => {
             const a = analyses.get(entry.trackId);
@@ -288,26 +291,7 @@ export function makeSelectionQualityCheck(input: {
               anchorLufs: a?.bodyShortTermLufs ?? a?.integratedLufs ?? null,
             };
           }),
-          joins: entries.slice(0, -1).map((outgoing, idx) => {
-            const incoming = entries[idx + 1]!;
-            return {
-              outgoing: {
-                trackId: outgoing.trackId,
-                sourceStartMs: outgoing.sourceStartMs,
-                sourceEndMs: outgoing.sourceEndMs,
-                playbackRate: outgoing.playbackRate,
-              },
-              incoming: {
-                trackId: incoming.trackId,
-                sourceStartMs: incoming.sourceStartMs,
-                sourceEndMs: incoming.sourceEndMs,
-                playbackRate: incoming.playbackRate,
-              },
-              overlapMs: outgoing.transitionToNext?.durationMs ?? 0,
-              incomingNextOverlapMs: incoming.transitionToNext?.durationMs ?? 0,
-              barMs,
-            };
-          }),
+          joins,
           seriesByTrackId,
         });
         if (solved.status === "unsatisfiable") {
@@ -331,50 +315,15 @@ export function makeSelectionQualityCheck(input: {
           if (req?.allowQualityException) continue;
           const prof = solved.profiles[i];
           if (!prof) continue;
-          const barCount =
-            typeof transition.parameters.barCount === "number" &&
-            transition.parameters.barCount >= 1
-              ? Math.round(transition.parameters.barCount)
-              : barMs != null && barMs > 0
-                ? Math.max(1, Math.round(transition.durationMs / barMs))
-                : 16;
-          const lowHandoverFrac = effectiveLowHandoverFrac({
-            barCount,
-            phraseShape:
-              transition.parameters.phraseShape === "complementary" ||
-              transition.parameters.phraseShape === "sequential" ||
-              transition.parameters.phraseShape === "landing"
-                ? transition.parameters.phraseShape
-                : null,
-            lowHandoverBar:
-              typeof transition.parameters.lowHandoverBar === "number"
-                ? transition.parameters.lowHandoverBar
-                : null,
-            mixInMs:
-              typeof transition.parameters.mixInMs === "number"
-                ? transition.parameters.mixInMs
-                : null,
-            incomingDropMs:
-              typeof transition.parameters.incomingDropMs === "number"
-                ? transition.parameters.incomingDropMs
-                : null,
-            barMs,
-            transitionType: transition.type,
-          });
-          const exc = predictCombinedOverlapExcursionLu({
-            outgoingSeries: seriesByTrackId.get(outgoing.trackId) ?? null,
-            incomingSeries: seriesByTrackId.get(incoming.trackId) ?? null,
-            outgoingOverlapStartMs: prof.regions.outgoingOverlap.region.startMs,
-            outgoingOverlapEndMs: prof.regions.outgoingOverlap.region.endMs,
-            incomingOverlapStartMs: prof.regions.incomingOverlap.region.startMs,
-            incomingOverlapEndMs: prof.regions.incomingOverlap.region.endMs,
-            barCount,
-            outgoingSoloLufs: prof.regions.outgoingSolo.medianLufs,
-            incomingSoloLufs: prof.regions.incomingSolo.medianLufs,
-            outgoingGainDb: solvedGainByEntryId.get(outgoing.id) ?? outgoing.gainDb,
-            incomingGainDb: solvedGainByEntryId.get(incoming.id) ?? incoming.gainDb,
-            lowHandoverFrac,
-          });
+          const exc = placedOverlapExcursionLu(
+            transition,
+            joins[i]!.barMs,
+            prof,
+            seriesByTrackId.get(outgoing.trackId) ?? null,
+            seriesByTrackId.get(incoming.trackId) ?? null,
+            solvedGainByEntryId.get(outgoing.id) ?? outgoing.gainDb,
+            solvedGainByEntryId.get(incoming.id) ?? incoming.gainDb,
+          );
           if (exc != null && Math.abs(exc) > COMBINED_OVERLAP_EXCURSION_LU) {
             return "OVERLAP_EXCURSION";
           }

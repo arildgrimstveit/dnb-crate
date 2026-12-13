@@ -526,13 +526,22 @@ export const validateSetPlanDataSchema = z.object({
 
 export const planExplanationSchema = z.object({
   openerSearch: z
-    .array(z.object({ openerTrackId: z.string().nullable(), durationMs: z.number() }))
+    .array(
+      z.object({
+        openerTrackId: z.string().nullable(),
+        durationMs: z.number(),
+        partial: z.boolean().optional(),
+        merit: z.number().optional(),
+        weakestJoinPenalty: z.number().optional(),
+      }),
+    )
     .optional(),
   variety: z
     .object({
       referencePlanIds: z.array(z.string()),
       strength: z.number(),
       historyMode: z.enum(["auto", "explicit", "off", "replay"]).optional(),
+      openerTrackIds: z.array(z.string()).optional(),
       recentArtistUses: z.record(z.string(), z.number()).optional(),
       policyVersion: z.number().int().optional(),
       trackIds: z.array(z.string()),

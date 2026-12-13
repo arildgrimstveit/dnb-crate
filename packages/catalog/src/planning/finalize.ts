@@ -6,7 +6,7 @@ import type {
   SetPlanV1,
   Track,
 } from "@dnb-crate/domain";
-import { DJ_HANDOFF_POLICY, pairKey } from "@dnb-crate/domain";
+import { DJ_HANDOFF_POLICY } from "@dnb-crate/domain";
 
 import { scoreBuckets } from "./selection.ts";
 import type { CompiledPlanningConstraints } from "./constraints.ts";
@@ -26,18 +26,12 @@ export type FinalizeInput = {
     lookaheadById: Map<string, number>;
     requiredProgressById: Map<string, number>;
     rejected: RejectionExplanation[];
-    varietyStrength: number;
-    historyIds: Set<string>;
-    historyRecordings: Set<string>;
-    historyPairs: Set<string>;
+    variety: PlanExplanation["variety"];
     originalDescriptorFilters: CreateSetPlanInput["descriptors"];
     descriptorFilters: CreateSetPlanInput["descriptors"];
     relaxationSteps: number;
     repairSearch: ReturnType<typeof repairSequence>["diagnostics"] | undefined;
     chainRetry: PlanExplanation["chainRetry"];
-    varietyPairs: Array<{ outgoingTrackId: string; incomingTrackId: string }>;
-    recentArtistUses: Record<string, number>;
-    varietyHistoryMode: "auto" | "explicit" | "off" | "replay";
   };
   targetDurationMs: number;
   requestedArc: NonNullable<CreateSetPlanInput["requestedArc"]>;
@@ -87,34 +81,7 @@ export function buildFinalPlan(input: FinalizeInput): {
     }
   }
   const explanation: PlanExplanation = {
-    ...(brief.variety
-      ? {
-          variety: {
-            referencePlanIds: brief.variety.referencePlanIds,
-            strength: exp.varietyStrength,
-            historyMode: exp.varietyHistoryMode,
-            // R7 fix: persist artist-use counts for EVERY mode so replay and
-            // explicit-history plans carry the scoring inputs they consumed.
-            recentArtistUses: exp.recentArtistUses,
-            policyVersion: 1,
-            trackIds: [...exp.historyIds],
-            pairs: exp.varietyPairs,
-            repeatedTracks: selected.filter((track) =>
-              exp.historyRecordings.has(track.recordingKey ?? track.id),
-            ).length,
-            repeatedPairs: selected
-              .slice(1)
-              .filter((track, i) =>
-                exp.historyPairs.has(
-                  pairKey(
-                    selected[i]!.recordingKey ?? selected[i]!.id,
-                    track.recordingKey ?? track.id,
-                  ),
-                ),
-              ).length,
-          },
-        }
-      : {}),
+    ...(exp.variety ? { variety: exp.variety } : {}),
     seed: exp.seed,
     selected: selected.map((track, order) => {
       const score = exp.scoreFor(

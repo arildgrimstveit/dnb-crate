@@ -8,6 +8,9 @@ import {
   type JoinCandidateTrack,
 } from "../src/planning/join-candidates.ts";
 import { constantSeries } from "../src/planning/loudness-profile.ts";
+import { rebuildPlanWithExcludedJoinCandidate } from "../src/planning/join-repair.ts";
+import { buildEntries, type TimelineTrack } from "../src/planning/timeline.ts";
+import type { CatalogService } from "../src/service.ts";
 
 const BAR_MS = (4 * 60_000) / 174;
 
@@ -70,6 +73,40 @@ function makeTrack(
 }
 
 describe("W2.3 joint candidate join search", () => {
+  it("moves the audible source edges when repairing a saved candidate window", () => {
+    const tracks = ["A", "B"].map((id) => {
+      const t = makeTrack(id);
+      return {
+        ...t,
+        energy: 6,
+        camelotKey: "8A",
+        fileFingerprint: id,
+        analysis: { ...t.analysis, gridOk: true },
+      } as TimelineTrack;
+    });
+    const entries = buildEntries(tracks);
+    const plan = { id: "test", entries, targetBpm: null };
+    const service = {
+      setPlans: { findById: () => ({ plan, seed: 1 }), save: () => {} },
+      repository: { findById: (id: string) => tracks.find((t) => t.id === id) },
+      toTimeline: (t: TimelineTrack) => t.analysis,
+      recipeLookupFor: () => null,
+      loudnessSeriesFor: () => null,
+      applySequenceGainsToPlanEntries: (list: typeof entries) => list,
+    } as unknown as CatalogService;
+    const firstKey = entries[0]!.transitionToNext!.parameters.candidateChosenKey;
+    if (typeof firstKey !== "string") throw new Error("Expected a placed candidate window");
+    const excluded = new Set([firstKey]);
+    const expected = buildEntries(tracks, undefined, undefined, {
+      excludeCandidateKeysByPair: new Map([["A->B", excluded]]),
+    });
+    const edges = (list: typeof entries) => [list[0]!.sourceEndMs, list[1]!.sourceStartMs];
+    expect(edges(expected)).not.toEqual(edges(entries));
+    const repaired = rebuildPlanWithExcludedJoinCandidate(service, plan.id, 0, excluded)!;
+    expect(edges(repaired.plan.entries)).toEqual(edges(expected));
+    expect(repaired.plan.entries.map((e) => e.id)).toEqual(entries.map((e) => e.id));
+  });
+
   it("evaluates pair loudness feasibility respecting peak ceilings and gain bounds", () => {
     const feasible = pairLoudnessFeasible({
       outgoingSoloLufs: -6.0,
